@@ -4,6 +4,8 @@ Um app pequeno de barra de menus para Mac que deixa você usar **mais de uma con
 
 Ele mostra suas contas como o seletor do próprio Claude (foto, nome e plano). Você clica numa conta e o app do Claude fecha e abre de novo já nela. Conversas, projetos e configurações de cada conta nunca se misturam.
 
+![Trocando da conta pessoal para a do trabalho pela barra de menus](docs/demo.gif)
+
 > Projeto independente, sem relação com a Anthropic. "Claude" é marca da Anthropic.
 
 ## O que faz
