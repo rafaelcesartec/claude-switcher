@@ -112,12 +112,29 @@ let manifest: [String: Any] = [
 ]
 try! JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]).write(to: bundle.appendingPathComponent("icon.json"))
 
+@discardableResult
+func run(_ tool: String, _ args: [String]) -> Int32 {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: tool)
+    p.arguments = args
+    p.standardOutput = FileHandle.nullDevice
+    try! p.run()
+    p.waitUntilExit()
+    return p.terminationStatus
+}
+
 // Assets.car (light and dark icons, macOS 26+) and AppIcon.icns (older macOS)
-let p = Process()
-p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-p.arguments = ["actool", bundle.path, "--compile", compiled.path, "--platform", "macosx", "--minimum-deployment-target", "14.0",
-               "--app-icon", "AppIcon", "--output-partial-info-plist", fm.temporaryDirectory.appendingPathComponent("AppIcon.plist").path]
-try! p.run()
-p.waitUntilExit()
-print(p.terminationStatus == 0 ? "saved in \(compiled.path)" : "actool failed")
-exit(p.terminationStatus)
+guard run("/usr/bin/xcrun", ["actool", bundle.path, "--compile", compiled.path, "--platform", "macosx", "--minimum-deployment-target", "14.0",
+                              "--app-icon", "AppIcon", "--output-partial-info-plist", fm.temporaryDirectory.appendingPathComponent("AppIcon.plist").path]) == 0
+else { print("actool failed"); exit(1) }
+print("saved in \(compiled.path)")
+
+// the light and dark icon the README shows, drawn by Icon Composer's ictool (it ships inside Xcode)
+let xcode = URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool")
+let docs = dir.deletingLastPathComponent().appendingPathComponent("docs")
+for (rendition, name) in [("Default", "icon-light.png"), ("Dark", "icon-dark.png")] {
+    let out = docs.appendingPathComponent(name).path
+    let ok = run(xcode.path, [bundle.path, "--export-image", "--output-file", out, "--platform", "macOS", "--rendition", rendition,
+                              "--width", "256", "--height", "256", "--scale", "1"]) == 0
+    print(ok ? "saved \(out)" : "ictool failed for \(name)")
+}

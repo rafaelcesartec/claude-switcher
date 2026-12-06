@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
+    <img src="docs/icon-light.png" alt="Claude Switcher icon: Claude's symbol inside two switch arrows" width="128">
+  </picture>
+</p>
+
 # Claude Switcher
 
 A small Mac menu bar app that lets you use **more than one Claude account on the same Mac**, one at a time, without switching macOS users, without the command line, and without installing another client.
@@ -42,7 +49,9 @@ These folder and file names are in Portuguese because earlier versions created t
 
 ## App icon
 
-The icon has a light and a dark version (macOS 26 and later pick one to match the system; older macOS uses `AppIcon.icns`). The build uses the compiled files in `icon/compiled/`, so it doesn't need Xcode. To change the icon, edit `icon/icon.swift` and regenerate it (this step needs Xcode):
+<img src="docs/icon-light.png" alt="Light icon" width="96"> <img src="docs/icon-dark.png" alt="Dark icon" width="96">
+
+The icon has a light and a dark version (macOS 26 and later pick one to match the system; older macOS uses `AppIcon.icns`). The build uses the compiled files in `icon/compiled/`, so it doesn't need Xcode. To change the icon, edit `icon/icon.swift` and regenerate it; this step needs Xcode, and it also redraws the two images above in `docs/`:
 
 ```bash
 swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-icon icon
