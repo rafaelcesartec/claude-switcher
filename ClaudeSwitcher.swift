@@ -30,6 +30,8 @@ struct Identity {
 }
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
+// folder, file and id names stay in Portuguese (claude-contas, perfis.json, fotos, principal, conta-N):
+// they are data on disk from earlier versions, and renaming them would lose the accounts already set up
 let cfgDir = home + "/.config/claude-contas"
 let photoDir = cfgDir + "/fotos"
 let claudeBundle = "com.anthropic.claudefordesktop"
@@ -351,7 +353,7 @@ final class Model: ObservableObject {
     }
 
     var active: Profile? { store.profiles.first { $0.id == activeId } }
-    func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Conta do Claude" }
+    func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Claude account" }
 
     func load() {
         if let d = FileManager.default.contents(atPath: cfgDir + "/perfis.json"),
@@ -467,11 +469,11 @@ final class Model: ObservableObject {
         Task {
             defer { busy = nil; refresh() }
             guard await quit(inst) else {
-                message = "O Claude não fechou (a troca pode ter sido cancelada no próprio Claude). Nada mudou."
+                message = "Claude didn't quit (the switch may have been canceled in Claude itself). Nothing changed."
                 return
             }
             writeActive(p)
-            do { try await launch(p) } catch { message = "Não consegui abrir o Claude: \(error.localizedDescription)" }
+            do { try await launch(p) } catch { message = "Couldn't open Claude: \(error.localizedDescription)" }
         }
     }
 
@@ -492,7 +494,7 @@ final class Model: ObservableObject {
 
     func launch(_ p: Profile) async throws {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundle) else {
-            throw NSError(domain: "claude-switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "o app do Claude não está instalado"])
+            throw NSError(domain: "claude-switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "the Claude app isn't installed"])
         }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
@@ -523,7 +525,7 @@ final class Model: ObservableObject {
         Task {
             defer { busy = nil }
             guard await quit(runningInstances()) else {
-                message = "O Claude não fechou (talvez tenha sido cancelado no próprio Claude). Nada mudou."
+                message = "Claude didn't quit (it may have been canceled in Claude itself). Nothing changed."
                 await erase(p, logout: false)
                 return
             }
@@ -532,7 +534,7 @@ final class Model: ObservableObject {
                 pendingId = p.id
                 pendingSince = Date()
             } catch {
-                message = "Não consegui abrir o Claude: \(error.localizedDescription)"
+                message = "Couldn't open Claude: \(error.localizedDescription)"
                 await erase(p, logout: false)
             }
         }
@@ -544,7 +546,7 @@ final class Model: ObservableObject {
         if let acc = deskAccount(p) {
             pendingId = nil
             if let dup = store.profiles.first(where: { $0.id != p.id && (info[$0.id]?.account ?? deskAccount($0)) == acc }) {
-                message = "Essa conta já estava na lista."
+                message = "That account was already on the list."
                 Task {
                     _ = await quit(runningInstances().filter { $0.desk == p.desk })
                     await erase(p, logout: false)
@@ -581,7 +583,7 @@ final class Model: ObservableObject {
             defer { busy = nil; refresh() }
             let mine = runningInstances().filter { $0.desk == p.desk }
             guard await quit(mine) else {
-                message = "O Claude dessa conta não fechou. Nada foi apagado."
+                message = "This account's Claude didn't quit. Nothing was deleted."
                 return
             }
             if activeId == p.id, let main = store.profiles.first(where: { $0.cli == nil }) {
@@ -691,25 +693,25 @@ struct Panel: View {
             ForEach(m.store.profiles.filter { $0.id != m.pendingId }) { p in row(p) }
             if m.pendingId != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Entre na conta no Claude que abriu").foregroundColor(.ink)
-                    Text("Assim que o login terminar, a conta aparece aqui.")
+                    Text("Sign in in the Claude window that opened").foregroundColor(.ink)
+                    Text("The account shows up here as soon as you're signed in.")
                         .font(.system(size: 11)).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
-                    HStack { ProgressView().controlSize(.small); Spacer(); Button("Cancelar") { m.cancelAdd() } }
+                    HStack { ProgressView().controlSize(.small); Spacer(); Button("Cancel") { m.cancelAdd() } }
                 }
                 .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.hover))
             } else {
                 Hover { _ in
                     HStack(spacing: 10) {
                         Image(systemName: "plus").frame(width: 30).foregroundColor(.mute)
-                        Text("Adicionar conta").foregroundColor(.ink)
+                        Text("Add account").foregroundColor(.ink)
                     }
                 }
                 .onTapGesture { m.addAccount() }
             }
-            if m.multiple { note("Há mais de um Claude aberto. Escolha uma conta para ficar só ela.") }
+            if m.multiple { note("More than one Claude is open. Pick an account to keep only that one.") }
             if let msg = m.message { note(msg) }
             Divider().overlay(Color.line).padding(.vertical, 6)
-            Hover { _ in Text("Sair").foregroundColor(.mute).padding(.leading, 40) }
+            Hover { _ in Text("Quit").foregroundColor(.mute).padding(.leading, 40) }
                 .onTapGesture { NSApp.terminate(nil) }
         }
         .font(.system(size: 13.5))
@@ -725,13 +727,13 @@ struct Panel: View {
         let i = m.info[p.id], on = p.id == m.activeId
         if confirmDelete == p.id {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Apagar \(m.title(p)) deste Mac?").foregroundColor(.ink)
-                Text("O Claude dessa conta fecha, o login sai e as pastas dela vão para o Lixo.")
+                Text("Delete \(m.title(p)) from this Mac?").foregroundColor(.ink)
+                Text("This account's Claude quits, it gets signed out, and its folders go to the Trash.")
                     .font(.system(size: 11)).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Cancelar") { confirmDelete = nil }
-                    Button("Apagar") { confirmDelete = nil; m.delete(p) }.tint(.danger).buttonStyle(.borderedProminent)
+                    Button("Cancel") { confirmDelete = nil }
+                    Button("Delete") { confirmDelete = nil; m.delete(p) }.tint(.danger).buttonStyle(.borderedProminent)
                 }
             }
             .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.hover))
@@ -751,7 +753,7 @@ struct Panel: View {
                         ProgressView().controlSize(.small)
                     } else if over && p.cli != nil {
                         Button { confirmDelete = p.id } label: { Image(systemName: "trash").foregroundColor(.mute) }
-                            .buttonStyle(.plain).help("Apagar esta conta")
+                            .buttonStyle(.plain).help("Delete this account")
                     } else if on {
                         Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundColor(.accent)
                     }
@@ -759,8 +761,8 @@ struct Panel: View {
             }
             .onTapGesture { m.use(p) }
             .contextMenu {
-                Button("Escolher foto…") { m.choosePhoto(p) }
-                if p.cli != nil { Button("Apagar conta…") { confirmDelete = p.id } }
+                Button("Choose photo…") { m.choosePhoto(p) }
+                if p.cli != nil { Button("Delete account…") { confirmDelete = p.id } }
             }
         }
     }
@@ -809,7 +811,7 @@ func selfCheck() {
     }
     precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
     precondition(planName("claude_team_plus") == "Team Plus")
-    print("checagem ok")
+    print("self-check ok")
 }
 
 /// Renders the panel with this Mac's real accounts to a PNG, to look at it without opening the menu.
@@ -820,17 +822,17 @@ func snapshot(to path: String) {
     let r = ImageRenderer(content: Panel(m: m))
     r.scale = 2
     guard let img = r.nsImage, let tiff = img.tiffRepresentation,
-          let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { print("falhou"); return }
+          let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { print("failed"); return }
     FileManager.default.createFile(atPath: path, contents: png)
-    print("salvo", path)
+    print("saved", path)
 }
 
 /// Opens a throwaway account's Claude next to the main one, checks it, and closes only that one.
 @MainActor
 func launchTest(dir: String) {
     let m = Model()
-    let p = Profile(id: "teste", color: palette[1], cli: dir + "/code", desk: dir + "/app")
-    var result = "falhou"
+    let p = Profile(id: "test", color: palette[1], cli: dir + "/code", desk: dir + "/app")
+    var result = "failed"
     Task {
         let mainPids = Set(runningInstances().filter { $0.desk == nil }.map { $0.app.processIdentifier })
         do { try await m.launch(p) } catch { result = "launch: \(error)"; return }
@@ -839,13 +841,13 @@ func launchTest(dir: String) {
             try? await Task.sleep(nanoseconds: 250_000_000)
             mine = runningInstances().filter { $0.desk == p.desk }
         }
-        guard mine.count == 1 else { result = "instâncias do teste: \(mine.count)"; return }
+        guard mine.count == 1 else { result = "test instances: \(mine.count)"; return }
         let env = run("/bin/ps", ["-E", "-o", "command=", "-p", "\(mine[0].app.processIdentifier)"]).out
-        guard env.contains("CLAUDE_CONFIG_DIR=" + p.cli!) else { result = "CLAUDE_CONFIG_DIR ausente"; return }
+        guard env.contains("CLAUDE_CONFIG_DIR=" + p.cli!) else { result = "CLAUDE_CONFIG_DIR missing"; return }
         try? await Task.sleep(nanoseconds: 3_000_000_000)
-        guard await m.quit(mine) else { result = "não fechou"; return }
+        guard await m.quit(mine) else { result = "didn't quit"; return }
         let stillMain = Set(runningInstances().filter { $0.desk == nil }.map { $0.app.processIdentifier })
-        result = stillMain == mainPids ? "ok: abriu com a pasta certa, CLAUDE_CONFIG_DIR certo, fechou só ele" : "o Claude principal mudou!"
+        result = stillMain == mainPids ? "ok: opened with the right folder and CLAUDE_CONFIG_DIR, quit only that one" : "the main Claude changed!"
     }
     RunLoop.main.run(until: Date().addingTimeInterval(25))
     print(result)

@@ -1,26 +1,26 @@
 # Claude Switcher
 
-Um app pequeno de barra de menus para Mac que deixa você usar **mais de uma conta do Claude no mesmo Mac**, uma de cada vez, sem trocar de usuário do macOS, sem linha de comando e sem instalar outro cliente.
+A small Mac menu bar app that lets you use **more than one Claude account on the same Mac**, one at a time, without switching macOS users, without the command line, and without installing another client.
 
-Ele mostra suas contas como o seletor do próprio Claude (foto, nome e plano). Você clica numa conta e o app do Claude fecha e abre de novo já nela. Conversas, projetos e configurações de cada conta nunca se misturam.
+It shows your accounts the way Claude's own account picker does (photo, name and plan). Click an account and the Claude app quits and reopens already signed in to it. Each account's chats, projects and settings never mix.
 
-![Trocando da conta pessoal para a do trabalho pela barra de menus](docs/demo.gif)
+![Switching from the personal account to the work one from the menu bar](docs/demo.gif)
 
-> Projeto independente, sem relação com a Anthropic. "Claude" é marca da Anthropic.
+> Independent project, not affiliated with Anthropic. "Claude" is a trademark of Anthropic.
 
-## O que faz
+## What it does
 
-- **Trocar de conta:** fecha o Claude da conta atual e abre o da conta escolhida. O comando `claude` do Terminal passa a usar a mesma conta.
-- **Adicionar conta:** abre um Claude vazio, na tela de login. Você entra pelo próprio Claude e a conta aparece na lista com foto, nome e plano.
-- **Apagar conta:** fecha o Claude dela, sai da conta e manda as pastas dela para o Lixo.
+- **Switch accounts:** quits the current account's Claude and opens the chosen one's. The `claude` command in Terminal switches to the same account.
+- **Add an account:** opens an empty Claude on its sign-in screen. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
+- **Delete an account:** quits its Claude, signs it out and moves its folders to the Trash.
 
-## Requisitos
+## Requirements
 
-- macOS 14 ou mais novo, Mac com Apple Silicon
-- O app [Claude para Mac](https://claude.ai/download)
-- Xcode ou as Command Line Tools (`xcode-select --install`), para compilar
+- macOS 14 or later, on an Apple silicon Mac
+- The [Claude app for Mac](https://claude.ai/download)
+- Xcode or the Command Line Tools (`xcode-select --install`), to build it
 
-## Instalar
+## Install
 
 ```bash
 git clone https://github.com/rafaelcesartec/claude-switcher.git
@@ -28,22 +28,32 @@ cd claude-switcher
 ./build.sh --install
 ```
 
-O app vai para `~/Applications` e aparece na barra de menus. Para ele abrir junto com o Mac, adicione-o em **Ajustes do Sistema → Geral → Itens de início**.
+The app goes to `~/Applications` and shows up in the menu bar. To have it open when your Mac starts, add it in **System Settings → General → Login Items**.
 
-## Como funciona
+## How it works
 
-- A primeira conta é a que o Claude já usa, nas pastas normais dele.
-- Cada conta nova ganha pastas próprias em `~/.claude-contas/conta-N/`: `app` para o app do Claude (`--user-data-dir`) e `code` para o Claude Code (`CLAUDE_CONFIG_DIR`).
-- A lista de contas fica em `~/.config/claude-contas/`.
-- Para o comando `claude` seguir a conta escolhida, o app adiciona um bloco curto ao `~/.zshrc`, entre as linhas `# >>> alternador-de-contas >>>` e `# <<< alternador-de-contas <<<`. Para tirar, apague esse bloco.
-- Foto, nome e plano são lidos dos arquivos que o próprio Claude grava no seu Mac. O app nunca lê senhas nem tokens de login, e não envia nada para a internet.
+- The first account is the one Claude already uses, in its usual folders.
+- Each new account gets its own folders in `~/.claude-contas/conta-N/`: `app` for the Claude app (`--user-data-dir`) and `code` for Claude Code (`CLAUDE_CONFIG_DIR`).
+- The account list lives in `~/.config/claude-contas/`.
+- For the `claude` command to follow the chosen account, the app adds a short block to `~/.zshrc`, between the lines `# >>> alternador-de-contas >>>` and `# <<< alternador-de-contas <<<`. To remove it, delete that block.
+- Photo, name and plan are read from the files Claude itself saves on your Mac. The app never reads passwords or sign-in tokens, and sends nothing over the internet.
 
-## Limitações
+These folder and file names are in Portuguese because earlier versions created them; they are kept so existing accounts keep working.
 
-- Funciona só com o `zsh`, o shell padrão do macOS.
-- A foto, o nome e o plano vêm de arquivos internos do Claude. Se o Claude mudar o formato deles, a conta pode aparecer só com a inicial e "Conta do Claude" até o app ser atualizado.
-- Numa conta adicionada pelo app, o comando `claude` do Terminal pede login na primeira vez. A aba Code dentro do app funciona normalmente.
+## App icon
 
-## Licença
+The icon has a light and a dark version (macOS 26 and later pick one to match the system; older macOS uses `AppIcon.icns`). The build uses the compiled files in `icon/compiled/`, so it doesn't need Xcode. To change the icon, edit `icon/icon.swift` and regenerate it (this step needs Xcode):
+
+```bash
+swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-icon icon
+```
+
+## Limitations
+
+- Works only with `zsh`, the default macOS shell.
+- Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
+- For an account added through the app, the `claude` command in Terminal asks you to sign in the first time. The Code tab inside the Claude app works normally.
+
+## License
 
 [MIT](LICENSE)

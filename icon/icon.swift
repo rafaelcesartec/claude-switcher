@@ -85,7 +85,7 @@ func solid(_ h: String) -> [String: String] {
 /// Light theme: ivory background, dark arrows. Dark theme: dark background, ivory arrows. The symbol keeps its color.
 func light(_ l: String, dark d: String) -> [[String: Any]] { [["value": solid(l)], ["appearance": "dark", "value": solid(d)]] }
 
-guard CommandLine.arguments.count == 2 else { print("uso: icon <pasta icon/>"); exit(1) }
+guard CommandLine.arguments.count == 2 else { print("usage: icon <icon/ folder>"); exit(1) }
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])
 let bundle = dir.appendingPathComponent("AppIcon.icon"), assets = bundle.appendingPathComponent("Assets")
 let compiled = dir.appendingPathComponent("compiled")
@@ -119,5 +119,5 @@ p.arguments = ["actool", bundle.path, "--compile", compiled.path, "--platform", 
                "--app-icon", "AppIcon", "--output-partial-info-plist", fm.temporaryDirectory.appendingPathComponent("AppIcon.plist").path]
 try! p.run()
 p.waitUntilExit()
-print(p.terminationStatus == 0 ? "salvo em \(compiled.path)" : "actool falhou")
+print(p.terminationStatus == 0 ? "saved in \(compiled.path)" : "actool failed")
 exit(p.terminationStatus)

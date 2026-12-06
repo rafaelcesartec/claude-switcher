@@ -32,5 +32,5 @@ if [[ "$1" == "--install" ]]; then
   rm -rf ~/Applications/"Claude Switcher.app"
   cp -R "$APP" ~/Applications/
   open ~/Applications/"Claude Switcher.app"
-  echo "instalado em ~/Applications"
+  echo "installed in ~/Applications"
 fi
