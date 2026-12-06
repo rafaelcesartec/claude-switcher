@@ -65,12 +65,16 @@ func swapArrows(at c: NSPoint, radius r: CGFloat, width w: CGFloat, color: NSCol
     }
 }
 
-/// One 1024 px layer on a transparent canvas; the system draws the rounded square, background, glass and shadow.
-func layer(_ draw: () -> Void) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4,
+/// A layer on a transparent canvas, drawn in 1024 units and rendered at `size` px; for the app icon the system
+/// draws the rounded square, background, glass and shadow around it.
+func layer(size: Int = 1024, _ draw: () -> Void) -> Data {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let t = NSAffineTransform()
+    t.scale(by: CGFloat(size) / 1024)
+    t.concat()
     draw()
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
@@ -95,6 +99,13 @@ for d in [assets, compiled] { try! fm.createDirectory(at: d, withIntermediateDir
 
 try! layer { swapArrows(at: pt(512, 512), radius: 342, width: 64, color: .white) }.write(to: assets.appendingPathComponent("arrows.png"))
 try! layer { star(at: pt(512, 512), radius: 230, color: hex("#D97757")) }.write(to: assets.appendingPathComponent("star.png"))
+// the menu bar symbol (18 pt): one color, used as a template image so macOS tints it to match the menu bar
+for (px, suffix) in [(18, ""), (36, "@2x")] {
+    try! layer(size: px) {
+        swapArrows(at: pt(512, 512), radius: 370, width: 96, color: .black)
+        star(at: pt(512, 512), radius: 220, color: .black)
+    }.write(to: compiled.appendingPathComponent("MenuBarIcon\(suffix).png"))
+}
 let manifest: [String: Any] = [
     "fill": solid("#F4F1EA"),
     "fill-specializations": light("#F4F1EA", dark: "#2A2826"),

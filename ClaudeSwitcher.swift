@@ -636,6 +636,29 @@ extension Color {
     static let danger = Color(hex: "#E5675A")
 }
 
+/// The app's symbol (made by icon/icon.swift), as a template so macOS tints it to match the menu bar.
+let menuSymbol: NSImage = {
+    let img = Bundle.main.image(forResource: "MenuBarIcon") ?? NSImage(size: NSSize(width: 18, height: 18))
+    img.size = NSSize(width: 18, height: 18)
+    img.isTemplate = true
+    return img
+}()
+
+/// The app icon for the panel header, copied to a plain bitmap: drawn directly, the system's icon image dims the
+/// whole SwiftUI panel. shortcut: light or dark is picked once, at launch; a theme change shows after a relaunch.
+let appIcon: NSImage = {
+    let src = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    src.draw(in: NSRect(x: 0, y: 0, width: 64, height: 64))
+    NSGraphicsContext.restoreGraphicsState()
+    let img = NSImage(size: NSSize(width: 32, height: 32))
+    img.addRepresentation(rep)
+    return img
+}()
+
 func menuBadge(letter: String, hex: String, photo: NSImage?) -> NSImage {
     let s: CGFloat = 18
     let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { r in
@@ -690,6 +713,12 @@ struct Panel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(nsImage: appIcon).resizable().frame(width: 22, height: 22)
+                Text("Claude Switcher").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink)
+            }
+            .padding(.horizontal, 10).padding(.top, 4)
+            Divider().overlay(Color.line).padding(.vertical, 6)
             ForEach(m.store.profiles.filter { $0.id != m.pendingId }) { p in row(p) }
             if m.pendingId != nil {
                 VStack(alignment: .leading, spacing: 8) {
@@ -783,8 +812,11 @@ struct ClaudeSwitcherApp: App {
         } label: {
             let p = m.active
             let letter = String((p.map { m.title($0) } ?? "?").prefix(1)).uppercased()
-            Image(nsImage: menuBadge(letter: letter, hex: initialColor, photo: p.flatMap(m.picture)))
-                .id(m.photoVersion)
+            HStack(spacing: 4) {
+                Image(nsImage: menuSymbol)
+                Image(nsImage: menuBadge(letter: letter, hex: initialColor, photo: p.flatMap(m.picture)))
+                    .id(m.photoVersion)
+            }
         }
         .menuBarExtraStyle(.window)
     }

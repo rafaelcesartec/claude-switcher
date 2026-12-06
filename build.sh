@@ -6,7 +6,7 @@ APP="build/Claude Switcher.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # light and dark icon (macOS 26+) plus the .icns older macOS uses; regenerate with icon/icon.swift
-cp icon/compiled/Assets.car icon/compiled/AppIcon.icns "$APP/Contents/Resources/"
+cp icon/compiled/Assets.car icon/compiled/AppIcon.icns icon/compiled/MenuBarIcon*.png "$APP/Contents/Resources/"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14 ClaudeSwitcher.swift -o "$APP/Contents/MacOS/ClaudeSwitcher"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
