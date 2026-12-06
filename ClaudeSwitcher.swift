@@ -1,0 +1,844 @@
+// Claude Switcher: a menu bar app that keeps exactly one Claude account active on this Mac,
+// in the Claude desktop app and in Claude Code (the `claude` command).
+// Each extra account = its own desktop data folder (--user-data-dir) + its own Claude Code folder (CLAUDE_CONFIG_DIR).
+// The main account uses Claude's normal folders. List and state live in ~/.config/claude-contas.
+import AppKit
+import SwiftUI
+
+// MARK: - Data
+
+struct Profile: Codable, Identifiable, Equatable {
+    var id: String
+    var color: String
+    var cli: String?   // nil = main account (~/.claude)
+    var desk: String?  // nil = main account (Claude's normal data folder)
+    var name: String?  // last name and plan seen, kept because the Claude app's copy gets compacted away
+    var plan: String?
+}
+
+struct Store: Codable {
+    var version = 2
+    var profiles: [Profile]
+}
+
+struct Identity {
+    var loggedIn = false
+    var name: String?
+    var email: String?
+    var plan: String?
+    var account: String?
+}
+
+let home = FileManager.default.homeDirectoryForCurrentUser.path
+let cfgDir = home + "/.config/claude-contas"
+let photoDir = cfgDir + "/fotos"
+let claudeBundle = "com.anthropic.claudefordesktop"
+let initialColor = "#D15F23"  // the color Claude gives a letter avatar when there is no photo
+let palette = ["#D97757", "#4F7DD9", "#3E9B6E", "#9466E0", "#C9558A", "#B08A3E"]
+// these markers keep their first name so blocks written by earlier versions are still found
+let rcBegin = "# >>> alternador-de-contas >>>"
+let rcEnd = "# <<< alternador-de-contas <<<"
+let rcBlock = """
+\(rcBegin)
+claude() {
+  local d
+  d="$(cat "$HOME/.config/claude-contas/active-cli" 2>/dev/null)"
+  if [ -n "$d" ]; then CLAUDE_CONFIG_DIR="$d" command claude "$@"; else command claude "$@"; fi
+}
+\(rcEnd)
+"""
+
+/// The folder after --user-data-dir= in a Claude command line, or nil for the main instance.
+func userDataDir(from command: String) -> String? {
+    guard let r = command.range(of: "--user-data-dir=") else { return nil }
+    let rest = command[r.upperBound...]
+    let end = rest.range(of: " --")?.lowerBound ?? rest.endIndex
+    return String(rest[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+}
+
+/// Adds or removes the terminal block in a .zshrc text; removing undoes adding exactly.
+func rcSet(_ rc: String, on: Bool) -> String {
+    var out = rc
+    if let a = out.range(of: rcBegin), let b = out.range(of: rcEnd, range: a.upperBound..<out.endIndex) {
+        var lo = a.lowerBound, hi = b.upperBound
+        if lo > out.startIndex, out[out.index(before: lo)] == "\n" { lo = out.index(before: lo) }
+        if hi < out.endIndex, out[hi] == "\n" { hi = out.index(after: hi) }
+        out.removeSubrange(lo..<hi)
+    }
+    if on { out += (out.isEmpty || out.hasSuffix("\n") ? "" : "\n") + "\n" + rcBlock + "\n" }
+    return out
+}
+
+/// "claude_max" -> "Max", "claude_ultra" -> "Ultra", "pro" -> "Pro".
+func planName(_ s: String?) -> String? {
+    guard var s, !s.isEmpty else { return nil }
+    if s.hasPrefix("claude_") { s.removeFirst(7) }
+    return s.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+}
+
+@discardableResult
+func run(_ path: String, _ args: [String], env: [String: String]? = nil) -> (code: Int32, out: String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    if let env { p.environment = env }
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = Pipe()
+    do { try p.run() } catch { return (-1, "") }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+func findClaude() -> String? {
+    for c in [home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+    where FileManager.default.isExecutableFile(atPath: c) { return c }
+    let out = run("/bin/zsh", ["-ilc", "whence -p claude"]).out
+    return out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { $0.hasPrefix("/") }
+}
+
+func cliEnv(_ p: Profile) -> [String: String] {
+    var env = ProcessInfo.processInfo.environment
+    env["CLAUDE_CONFIG_DIR"] = p.cli
+    return env
+}
+
+let mainDesk = home + "/Library/Application Support/Claude"
+
+func readJSON(_ path: String) -> [String: Any]? {
+    FileManager.default.contents(atPath: path).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+}
+
+/// The account signed in to this profile's Claude app (the app records it after login), or nil before any login.
+func deskAccount(_ p: Profile) -> String? {
+    readJSON((p.desk ?? mainDesk) + "/config.json")?["lastKnownAccountUuid"] as? String
+}
+
+/// Who is signed in: the Claude app decides; name and plan come from Claude Code's copy of the same account.
+func readIdentity(_ p: Profile) -> Identity {
+    var id = Identity()
+    id.account = deskAccount(p)
+    id.loggedIn = id.account != nil
+    if let acc = readJSON((p.cli ?? home) + "/.claude.json")?["oauthAccount"] as? [String: Any],
+       id.account == nil || acc["accountUuid"] as? String == id.account {
+        id.name = acc["displayName"] as? String
+        id.email = acc["emailAddress"] as? String
+        // Claude shows the Max 20x tier as "Ultra"
+        let tier = (acc["organizationRateLimitTier"] as? String) ?? (acc["userRateLimitTier"] as? String) ?? ""
+        id.plan = tier.hasSuffix("max_20x") ? "Ultra" : planName(acc["organizationType"] as? String)
+        id.account = id.account ?? acc["accountUuid"] as? String
+    }
+    if id.name == nil, id.loggedIn, let a = appIdentity(desk: p.desk ?? mainDesk) {
+        id.name = a.name
+        id.plan = a.plan
+    }
+    id.name = id.name ?? p.name
+    id.plan = id.plan ?? p.plan
+    return id
+}
+
+// MARK: - Name and plan the Claude app saved (IndexedDB, Chromium leveldb + snappy + V8 serialization)
+
+func varint(_ b: [UInt8], _ i: inout Int) -> Int? {
+    var r = 0, s = 0
+    while i < b.count, s < 63 {
+        let c = b[i]; i += 1
+        r |= Int(c & 0x7f) << s; s += 7
+        if c < 0x80 { return r }
+    }
+    return nil
+}
+
+func le(_ b: [UInt8], _ i: Int, _ k: Int) -> Int { (0..<k).reduce(0) { $0 | Int(b[i + $1]) << (8 * $1) } }
+
+/// Raw snappy block starting at `start`; nil if the bytes aren't a valid one.
+func snappy(_ b: [UInt8], from start: Int) -> [UInt8]? {
+    var i = start
+    guard let n = varint(b, &i), n > 0, n < 64 << 20 else { return nil }
+    var o: [UInt8] = []
+    o.reserveCapacity(n)
+    while o.count < n {
+        guard i < b.count else { return nil }
+        let c = Int(b[i]); i += 1
+        if c & 3 == 0 {
+            var l = c >> 2
+            if l >= 60 { let k = l - 59; guard i + k <= b.count else { return nil }; l = le(b, i, k); i += k }
+            l += 1
+            guard i + l <= b.count else { return nil }
+            o += b[i..<i + l]; i += l
+        } else {
+            let l: Int, off: Int
+            switch c & 3 {
+            case 1: guard i < b.count else { return nil }; l = ((c >> 2) & 7) + 4; off = (c >> 5) << 8 | Int(b[i]); i += 1
+            case 2: guard i + 2 <= b.count else { return nil }; l = (c >> 2) + 1; off = le(b, i, 2); i += 2
+            default: guard i + 4 <= b.count else { return nil }; l = (c >> 2) + 1; off = le(b, i, 4); i += 4
+            }
+            guard off > 0, off <= o.count else { return nil }
+            for _ in 0..<l { o.append(o[o.count - off]) }
+        }
+    }
+    return o.count == n ? o : nil
+}
+
+/// The records of a leveldb .log, with its 32 KB block framing removed.
+func leveldbLog(_ b: [UInt8]) -> [UInt8] {
+    var out: [UInt8] = [], i = 0
+    while i + 7 <= b.count {
+        let end = (i / 32768 + 1) * 32768
+        if end - i < 7 { i = end; continue }
+        let n = le(b, i + 4, 2)
+        if n == 0 && b[i + 6] == 0 { i = end; continue }
+        guard i + 7 + n <= b.count else { break }
+        out += b[i + 7..<i + 7 + n]; i += 7 + n
+    }
+    return out
+}
+
+func find(_ h: [UInt8], _ n: [UInt8], from: Int = 0) -> Int? {
+    guard let f = n.first, h.count >= n.count else { return nil }
+    var i = from
+    while i <= h.count - n.count {
+        if h[i] == f && h[i..<i + n.count].elementsEqual(n) { return i }
+        i += 1
+    }
+    return nil
+}
+
+/// A V8-serialized string at `i` (one-byte or two-byte); nil for null or anything else.
+func v8String(_ d: [UInt8], at i: Int) -> String? {
+    guard i < d.count, d[i] == 0x22 || d[i] == 0x63 else { return nil }
+    var j = i + 1
+    guard let n = varint(d, &j), j + n <= d.count else { return nil }
+    return String(bytes: d[j..<j + n], encoding: d[i] == 0x22 ? .isoLatin1 : .utf16LittleEndian)
+}
+
+func v8Key(_ k: String) -> [UInt8] { [0x22, UInt8(k.utf8.count)] + Array(k.utf8) }
+
+/// Plan from the account record: rate tiers and capabilities of its organizations (the best one wins).
+func appPlan(_ d: [UInt8]) -> String? {
+    var tiers: [String] = [], caps: [String] = []
+    let tk = v8Key("rate_limit_tier"), ck = v8Key("capabilities")
+    var i = 0
+    while let k = find(d, tk, from: i) { i = k + tk.count; if let t = v8String(d, at: i) { tiers.append(t) } }
+    i = 0
+    while let k = find(d, ck, from: i) {
+        i = k + ck.count
+        guard i < d.count, d[i] == 0x41 else { continue }  // dense array
+        var j = i + 1
+        guard let n = varint(d, &j) else { continue }
+        for _ in 0..<min(n, 64) {
+            guard let c = v8String(d, at: j) else { break }
+            caps.append(c)
+            var q = j + 1; _ = varint(d, &q); j = q + (d[j] == 0x63 ? c.utf16.count * 2 : c.utf8.count)
+        }
+    }
+    // Claude shows the Max 20x tier as "Ultra"
+    if tiers.contains(where: { $0.hasSuffix("max_20x") }) { return "Ultra" }
+    if tiers.contains(where: { $0.contains("max") }) || caps.contains("claude_max") { return "Max" }
+    if tiers.contains(where: { $0.contains("pro") }) || caps.contains("claude_pro") { return "Pro" }
+    return tiers.isEmpty ? nil : "Free"
+}
+
+/// Name and plan of the account the Claude app in `desk` signed in to, from the app's own saved account record.
+/// shortcut: reads only the leveldb .log (fresh writes); after compaction the record is in .ldb tables, so callers keep the last result.
+func appIdentity(desk: String) -> (name: String, plan: String?)? {
+    let dir = desk + "/IndexedDB/https_claude.ai_0.indexeddb.leveldb"
+    let logs = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".log") }.sorted()
+    let fk = v8Key("full_name"), dk = v8Key("display_name")
+    var found: (name: String, plan: String?)?
+    for f in logs {
+        guard let data = FileManager.default.contents(atPath: dir + "/" + f) else { continue }
+        let b = leveldbLog([UInt8](data))
+        var i = 0
+        while let m = find(b, [0xFF, 0x11, 0x02], from: i) {  // Blink's "snappy-compressed value" envelope
+            i = m + 3
+            guard let d = snappy(b, from: i), let k = find(d, fk),
+                  let full = v8String(d, at: k + fk.count), !full.isEmpty else { continue }
+            var name = full.split(separator: " ").first.map(String.init) ?? full
+            if let x = find(d, dk, from: k), let disp = v8String(d, at: x + dk.count), !disp.isEmpty { name = disp }
+            found = (name, appPlan(d))  // later records are newer
+        }
+    }
+    return found
+}
+
+struct Instance { let app: NSRunningApplication; let desk: String? }
+
+func runningInstances() -> [Instance] {
+    NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundle)
+        .filter { !$0.isTerminated }
+        .map { app in
+            let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(app.processIdentifier)"]).out
+            return Instance(app: app, desk: userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+}
+
+/// A photo the user picked wins; otherwise the one the Claude app downloaded for this account.
+func photo(_ p: Profile) -> NSImage? {
+    NSImage(contentsOfFile: photoDir + "/" + p.id) ?? NSImage(contentsOfFile: photoDir + "/" + p.id + "-claude")
+}
+
+/// The Claude app caches the account photo from claude.ai/api/account_avatar/<account>/…webp; pull its bytes out of the cache.
+func cachedAvatar(desk: String, account: String) -> Data? {
+    let dir = desk + "/Cache/Cache_Data"
+    let key = Data("claude.ai/api/account_avatar/\(account)/".utf8), riff = Data("RIFF".utf8)
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
+    var best: (date: Date, data: Data)?
+    for n in names where n.hasSuffix("_0") {
+        let path = dir + "/" + n
+        guard let fh = FileHandle(forReadingAtPath: path) else { continue }
+        let head = (try? fh.read(upToCount: 512)) ?? Data()
+        try? fh.close()
+        guard head.range(of: key) != nil, let all = FileManager.default.contents(atPath: path),
+              let r = all.range(of: riff), r.lowerBound + 8 <= all.count else { continue }
+        let size = all[(r.lowerBound + 4)..<(r.lowerBound + 8)].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
+        let end = r.lowerBound + 8 + size
+        guard end <= all.count else { continue }
+        let img = Data(all[r.lowerBound..<end])
+        guard NSImage(data: img) != nil else { continue }
+        let date = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
+        if best == nil || date > best!.date { best = (date, img) }
+    }
+    return best?.data
+}
+
+// MARK: - Model
+
+@MainActor
+final class Model: ObservableObject {
+    @Published var store = Store(profiles: [])
+    @Published var info: [String: Identity] = [:]
+    @Published var activeId: String?
+    @Published var busy: String?
+    @Published var message: String?
+    @Published var multiple = false
+    @Published var pendingId: String?   // an added account whose Claude app is waiting for the login
+    @Published var photoVersion = 0
+    var claude: String?
+    private var pendingSince = Date()
+    private var watchUntil = Date.distantPast  // just after a login: re-read name, plan and photo every 2 s
+
+    init() {
+        load()
+        refreshRunning()
+        // the Claude app gives no signal on login, so look at the waiting account every 2 s
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.checkPending()
+                if Date() < self.watchUntil { self.refreshInfo() }
+            }
+        }
+        // an account added earlier whose login never finished
+        for p in store.profiles where p.cli != nil && deskAccount(p) == nil
+            && !runningInstances().contains(where: { $0.desk == p.desk }) {
+            Task { await erase(p, logout: false) }
+        }
+        let nc = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == claudeBundle else { return }
+                Task { @MainActor in self?.refreshRunning() }
+            }
+        }
+        Task.detached { let c = findClaude(); await MainActor.run { self.claude = c; self.refreshInfo() } }
+    }
+
+    var active: Profile? { store.profiles.first { $0.id == activeId } }
+    func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Conta do Claude" }
+
+    func load() {
+        if let d = FileManager.default.contents(atPath: cfgDir + "/perfis.json"),
+           let s = try? JSONDecoder().decode(Store.self, from: d), !s.profiles.isEmpty {
+            store = s
+        } else {
+            store = Store(profiles: [Profile(id: "principal", color: palette[0])])
+            save()
+        }
+    }
+
+    func save() {
+        try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let d = try? enc.encode(store) { FileManager.default.createFile(atPath: cfgDir + "/perfis.json", contents: d) }
+    }
+
+    func refresh() { refreshRunning(); refreshInfo() }
+
+    func refreshRunning() {
+        let inst = runningInstances()
+        multiple = inst.count > 1
+        if inst.count == 1, let p = store.profiles.first(where: { $0.desk == inst[0].desk }) {
+            // Claude was opened outside the app (Dock, update): the terminal follows whichever account is open
+            if p.id != activeId { writeActive(p) }
+        } else if let first = inst.first, let p = store.profiles.first(where: { $0.desk == first.desk }) {
+            activeId = p.id
+        } else {
+            let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
+        }
+    }
+
+    private var lastPhotoScan: [String: Date] = [:]
+
+    /// The cache can hold 100k+ files, so look at most every 10 minutes per account (every 6 s until a photo is found).
+    func photoDue(_ id: String) -> Bool {
+        let wait: TimeInterval = FileManager.default.fileExists(atPath: photoDir + "/" + id + "-claude") ? 600 : 6
+        if let t = lastPhotoScan[id], Date().timeIntervalSince(t) < wait { return false }
+        lastPhotoScan[id] = Date()
+        return true
+    }
+
+    func refreshInfo() {
+        let profiles = store.profiles
+        Task.detached {
+            var ids: [Identity] = []
+            for p in profiles {
+                let i = readIdentity(p)
+                ids.append(i)
+                await MainActor.run {
+                    self.info[p.id] = i
+                    if let k = self.store.profiles.firstIndex(where: { $0.id == p.id }), i.name != nil,
+                       self.store.profiles[k].name != i.name || self.store.profiles[k].plan != i.plan {
+                        self.store.profiles[k].name = i.name
+                        self.store.profiles[k].plan = i.plan
+                        self.save()
+                    }
+                }
+            }
+            // names first: the photo search reads the whole Claude cache and can take half a minute
+            for (p, i) in zip(profiles, ids) {
+                if let account = i.account, await self.photoDue(p.id),
+                   let img = cachedAvatar(desk: p.desk ?? mainDesk, account: account) {
+                    try? FileManager.default.createDirectory(atPath: photoDir, withIntermediateDirectories: true)
+                    FileManager.default.createFile(atPath: photoDir + "/" + p.id + "-claude", contents: img)
+                    await MainActor.run { self.photoVersion += 1 }
+                }
+            }
+        }
+    }
+
+    // MARK: closing and opening Claude
+
+    /// Asks every Claude instance in `list` to quit (Claude's own dialog may cancel) and waits up to 20 s.
+    func quit(_ list: [Instance]) async -> Bool {
+        for i in list { i.app.terminate() }
+        let pids = Set(list.map { $0.app.processIdentifier })
+        for _ in 0..<80 {
+            if !runningInstances().contains(where: { pids.contains($0.app.processIdentifier) }) { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return false
+    }
+
+    func use(_ p: Profile) {
+        guard busy == nil, pendingId == nil else { return }
+        message = nil
+        let inst = runningInstances()
+        if inst.count == 1, inst[0].desk == p.desk {
+            writeActive(p)
+            inst[0].app.activate()
+            return
+        }
+        busy = p.id
+        Task {
+            defer { busy = nil; refresh() }
+            guard await quit(inst) else {
+                message = "O Claude não fechou (a troca pode ter sido cancelada no próprio Claude). Nada mudou."
+                return
+            }
+            writeActive(p)
+            do { try await launch(p) } catch { message = "Não consegui abrir o Claude: \(error.localizedDescription)" }
+        }
+    }
+
+    func writeActive(_ p: Profile) {
+        try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
+        try? (p.cli ?? "").write(toFile: cfgDir + "/active-cli", atomically: true, encoding: .utf8)
+        if p.cli != nil { ensureTerminal() }
+        activeId = p.id
+    }
+
+    /// Makes the `claude` command follow the active account (adds one marked block to ~/.zshrc, once).
+    func ensureTerminal() {
+        let f = home + "/.zshrc"
+        let rc = (try? String(contentsOfFile: f, encoding: .utf8)) ?? ""
+        guard !rc.contains(rcBegin) else { return }
+        try? rcSet(rc, on: true).write(toFile: f, atomically: true, encoding: .utf8)
+    }
+
+    func launch(_ p: Profile) async throws {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundle) else {
+            throw NSError(domain: "claude-switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "o app do Claude não está instalado"])
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        if let desk = p.desk, let cli = p.cli {
+            try FileManager.default.createDirectory(atPath: desk, withIntermediateDirectories: true)
+            cfg.createsNewApplicationInstance = true
+            cfg.arguments = ["--user-data-dir=\(desk)"]
+            // keeps the Code tab of this Claude on the same account as the terminal
+            cfg.environment = ["CLAUDE_CONFIG_DIR": cli]
+        }
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+    }
+
+    // MARK: adding: the login happens in the Claude app itself
+
+    /// Closes the open Claude and opens an empty one on its login screen; the account shows up once that login is done.
+    func addAccount() {
+        guard pendingId == nil, busy == nil else { return }
+        var n = 2
+        while store.profiles.contains(where: { $0.id == "conta-\(n)" }) { n += 1 }
+        let id = "conta-\(n)"
+        let p = Profile(id: id, color: palette[(n - 1) % palette.count],
+                        cli: home + "/.claude-contas/\(id)/code", desk: home + "/.claude-contas/\(id)/app")
+        store.profiles.append(p)
+        save()
+        message = nil
+        busy = p.id
+        Task {
+            defer { busy = nil }
+            guard await quit(runningInstances()) else {
+                message = "O Claude não fechou (talvez tenha sido cancelado no próprio Claude). Nada mudou."
+                await erase(p, logout: false)
+                return
+            }
+            do {
+                try await launch(p)
+                pendingId = p.id
+                pendingSince = Date()
+            } catch {
+                message = "Não consegui abrir o Claude: \(error.localizedDescription)"
+                await erase(p, logout: false)
+            }
+        }
+    }
+
+    /// Watches the account being added: done once its Claude app records a login, dropped if that Claude closes first.
+    func checkPending() {
+        guard let id = pendingId, let p = store.profiles.first(where: { $0.id == id }) else { return }
+        if let acc = deskAccount(p) {
+            pendingId = nil
+            if let dup = store.profiles.first(where: { $0.id != p.id && (info[$0.id]?.account ?? deskAccount($0)) == acc }) {
+                message = "Essa conta já estava na lista."
+                Task {
+                    _ = await quit(runningInstances().filter { $0.desk == p.desk })
+                    await erase(p, logout: false)
+                    use(dup)
+                }
+            } else {
+                writeActive(p)
+                lastPhotoScan[p.id] = nil
+                watchUntil = Date().addingTimeInterval(120)
+                refreshInfo()
+            }
+        } else if Date().timeIntervalSince(pendingSince) > 15, !runningInstances().contains(where: { $0.desk == p.desk }) {
+            pendingId = nil
+            Task { await erase(p, logout: false) }
+        }
+    }
+
+    func cancelAdd() {
+        guard let id = pendingId, let p = store.profiles.first(where: { $0.id == id }) else { return }
+        pendingId = nil
+        Task {
+            _ = await quit(runningInstances().filter { $0.desk == p.desk })
+            await erase(p, logout: false)
+        }
+    }
+
+    // MARK: deleting
+
+    func delete(_ p: Profile) {
+        guard p.cli != nil, busy == nil, pendingId == nil else { return }
+        busy = p.id
+        message = nil
+        Task {
+            defer { busy = nil; refresh() }
+            let mine = runningInstances().filter { $0.desk == p.desk }
+            guard await quit(mine) else {
+                message = "O Claude dessa conta não fechou. Nada foi apagado."
+                return
+            }
+            if activeId == p.id, let main = store.profiles.first(where: { $0.cli == nil }) {
+                try? "".write(toFile: cfgDir + "/active-cli", atomically: true, encoding: .utf8)
+                activeId = main.id
+            }
+            await erase(p, logout: true)
+        }
+    }
+
+    /// Signs the account out of Claude Code (clears its saved login), moves its folders to the Trash and drops it from the list.
+    func erase(_ p: Profile, logout: Bool) async {
+        guard p.cli != nil else { return }
+        if logout, let claude {
+            await Task.detached { _ = run(claude, ["auth", "logout"], env: cliEnv(p)) }.value
+        }
+        let fm = FileManager.default
+        for path in [p.desk, p.cli, photoDir + "/" + p.id, photoDir + "/" + p.id + "-claude"].compactMap({ $0 }) where fm.fileExists(atPath: path) {
+            try? fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        }
+        let parent = home + "/.claude-contas/" + p.id
+        if (try? fm.contentsOfDirectory(atPath: parent))?.isEmpty == true { try? fm.removeItem(atPath: parent) }
+        store.profiles.removeAll { $0.id == p.id }
+        info[p.id] = nil
+        save()
+    }
+
+    func choosePhoto(_ p: Profile) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url, NSImage(contentsOf: url) != nil else { return }
+        try? FileManager.default.createDirectory(atPath: photoDir, withIntermediateDirectories: true)
+        let dest = URL(fileURLWithPath: photoDir + "/" + p.id)
+        try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.copyItem(at: url, to: dest)
+        photoVersion += 1
+    }
+}
+
+// MARK: - Look (Claude's dark sidebar)
+
+extension Color {
+    init(hex: String) {
+        let v = UInt64(hex.dropFirst(), radix: 16) ?? 0x888888
+        self.init(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)
+    }
+    static let bg = Color(hex: "#1F1E1D"), hover = Color(hex: "#2C2B28"), ink = Color(hex: "#ECEAE4")
+    static let mute = Color(hex: "#9B978E"), line = Color(hex: "#34322F"), accent = Color(hex: "#D97757")
+    static let danger = Color(hex: "#E5675A")
+}
+
+func menuBadge(letter: String, hex: String, photo: NSImage?) -> NSImage {
+    let s: CGFloat = 18
+    let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { r in
+        let circle = NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5))
+        if let photo {
+            circle.addClip()
+            photo.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+        let v = UInt64(hex.dropFirst(), radix: 16) ?? 0x888888
+        NSColor(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1).setFill()
+        circle.fill()
+        let str = NSAttributedString(string: letter, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .bold), .foregroundColor: NSColor.white])
+        let z = str.size()
+        str.draw(at: NSPoint(x: (s - z.width) / 2, y: (s - z.height) / 2))
+        return true
+    }
+    img.isTemplate = false
+    return img
+}
+
+struct Avatar: View {
+    let letter: String, color: String, photo: NSImage?, size: CGFloat
+    var body: some View {
+        Group {
+            if let photo {
+                Image(nsImage: photo).resizable().scaledToFill()
+            } else {
+                Color(hex: color).overlay(Text(letter).font(.system(size: size * 0.45, weight: .semibold)).foregroundColor(.white))
+            }
+        }
+        .frame(width: size, height: size).clipShape(Circle())
+    }
+}
+
+struct Hover<Content: View>: View {
+    @ViewBuilder var content: (Bool) -> Content
+    @State private var over = false
+    var body: some View {
+        content(over)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(over ? Color.hover : .clear))
+            .contentShape(Rectangle())
+            .onHover { over = $0 }
+    }
+}
+
+struct Panel: View {
+    @ObservedObject var m: Model
+    @State private var confirmDelete: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(m.store.profiles.filter { $0.id != m.pendingId }) { p in row(p) }
+            if m.pendingId != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Entre na conta no Claude que abriu").foregroundColor(.ink)
+                    Text("Assim que o login terminar, a conta aparece aqui.")
+                        .font(.system(size: 11)).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
+                    HStack { ProgressView().controlSize(.small); Spacer(); Button("Cancelar") { m.cancelAdd() } }
+                }
+                .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.hover))
+            } else {
+                Hover { _ in
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus").frame(width: 30).foregroundColor(.mute)
+                        Text("Adicionar conta").foregroundColor(.ink)
+                    }
+                }
+                .onTapGesture { m.addAccount() }
+            }
+            if m.multiple { note("Há mais de um Claude aberto. Escolha uma conta para ficar só ela.") }
+            if let msg = m.message { note(msg) }
+            Divider().overlay(Color.line).padding(.vertical, 6)
+            Hover { _ in Text("Sair").foregroundColor(.mute).padding(.leading, 40) }
+                .onTapGesture { NSApp.terminate(nil) }
+        }
+        .font(.system(size: 13.5))
+        .padding(8)
+        .frame(width: 300)
+        .background(Color.bg)
+        .environment(\.colorScheme, .dark)
+        .onAppear { confirmDelete = nil; m.refresh() }
+    }
+
+    @ViewBuilder
+    func row(_ p: Profile) -> some View {
+        let i = m.info[p.id], on = p.id == m.activeId
+        if confirmDelete == p.id {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Apagar \(m.title(p)) deste Mac?").foregroundColor(.ink)
+                Text("O Claude dessa conta fecha, o login sai e as pastas dela vão para o Lixo.")
+                    .font(.system(size: 11)).foregroundColor(.mute).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancelar") { confirmDelete = nil }
+                    Button("Apagar") { confirmDelete = nil; m.delete(p) }.tint(.danger).buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.hover))
+        } else {
+            Hover { over in
+                HStack(spacing: 10) {
+                    Avatar(letter: String(m.title(p).prefix(1)).uppercased(), color: initialColor, photo: photo(p), size: 30)
+                        .id(m.photoVersion)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 0) {
+                            Text(m.title(p)).foregroundColor(.ink).lineLimit(1)
+                            if let plan = i?.plan { Text(" · " + plan).foregroundColor(.mute).lineLimit(1) }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if m.busy == p.id {
+                        ProgressView().controlSize(.small)
+                    } else if over && p.cli != nil {
+                        Button { confirmDelete = p.id } label: { Image(systemName: "trash").foregroundColor(.mute) }
+                            .buttonStyle(.plain).help("Apagar esta conta")
+                    } else if on {
+                        Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundColor(.accent)
+                    }
+                }
+            }
+            .onTapGesture { m.use(p) }
+            .contextMenu {
+                Button("Escolher foto…") { m.choosePhoto(p) }
+                if p.cli != nil { Button("Apagar conta…") { confirmDelete = p.id } }
+            }
+        }
+    }
+
+    func note(_ s: String) -> some View {
+        Text(s).font(.system(size: 11)).foregroundColor(.accent)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).padding(.vertical, 4)
+    }
+}
+
+// MARK: - App
+
+struct ClaudeSwitcherApp: App {
+    @StateObject private var m = Model()
+    var body: some Scene {
+        MenuBarExtra {
+            Panel(m: m)
+        } label: {
+            let p = m.active
+            let letter = String((p.map { m.title($0) } ?? "?").prefix(1)).uppercased()
+            Image(nsImage: menuBadge(letter: letter, hex: initialColor, photo: p.flatMap(photo)))
+                .id(m.photoVersion)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+func selfCheck() {
+    precondition(snappy([5, 0x10] + Array("abcde".utf8), from: 0) == Array("abcde".utf8))
+    precondition(snappy([9, 0x08] + Array("abc".utf8) + [0x09, 0x03], from: 0) == Array("abcabcabc".utf8))
+    precondition(snappy([9, 0x08] + Array("abc".utf8) + [0x09, 0x09], from: 0) == nil)
+    precondition(v8String([0x63, 4, 0x52, 0, 0xE9, 0], at: 0) == "Ré" && v8String([0x30], at: 0) == nil)
+    let rec: [UInt8] = v8Key("capabilities") + [0x41, 2, 0x22, 4] + Array("chat".utf8) + [0x22, 10] + Array("claude_pro".utf8) + [0x24, 0, 2]
+        + v8Key("rate_limit_tier") + [0x22, 17] + Array("default_claude_ai".utf8)
+    precondition(appPlan(rec) == "Pro")
+    precondition(appPlan(v8Key("rate_limit_tier") + [0x22, 22] + Array("default_claude_max_20x".utf8)) == "Ultra")
+    precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/a b --foo") == "/Users/x/a b")
+    precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/.claude-contas/conta-2/app") == "/Users/x/.claude-contas/conta-2/app")
+    precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude") == nil)
+    for rc in ["export A=1\n", ""] {
+        let on = rcSet(rc, on: true)
+        precondition(on.components(separatedBy: rcBegin).count == 2)
+        precondition(rcSet(on, on: true).components(separatedBy: rcBegin).count == 2)
+        precondition(rcSet(rc, on: false) == rc)
+        precondition(rcSet(on, on: false) == rc, "rc round trip: \(rc.debugDescription)")
+    }
+    precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
+    precondition(planName("claude_team_plus") == "Team Plus")
+    print("checagem ok")
+}
+
+/// Renders the panel with this Mac's real accounts to a PNG, to look at it without opening the menu.
+@MainActor
+func snapshot(to path: String) {
+    let m = Model()
+    RunLoop.main.run(until: Date().addingTimeInterval(8))
+    let r = ImageRenderer(content: Panel(m: m))
+    r.scale = 2
+    guard let img = r.nsImage, let tiff = img.tiffRepresentation,
+          let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { print("falhou"); return }
+    FileManager.default.createFile(atPath: path, contents: png)
+    print("salvo", path)
+}
+
+/// Opens a throwaway account's Claude next to the main one, checks it, and closes only that one.
+@MainActor
+func launchTest(dir: String) {
+    let m = Model()
+    let p = Profile(id: "teste", color: palette[1], cli: dir + "/code", desk: dir + "/app")
+    var result = "falhou"
+    Task {
+        let mainPids = Set(runningInstances().filter { $0.desk == nil }.map { $0.app.processIdentifier })
+        do { try await m.launch(p) } catch { result = "launch: \(error)"; return }
+        var mine: [Instance] = []
+        for _ in 0..<40 where mine.isEmpty {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            mine = runningInstances().filter { $0.desk == p.desk }
+        }
+        guard mine.count == 1 else { result = "instâncias do teste: \(mine.count)"; return }
+        let env = run("/bin/ps", ["-E", "-o", "command=", "-p", "\(mine[0].app.processIdentifier)"]).out
+        guard env.contains("CLAUDE_CONFIG_DIR=" + p.cli!) else { result = "CLAUDE_CONFIG_DIR ausente"; return }
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        guard await m.quit(mine) else { result = "não fechou"; return }
+        let stillMain = Set(runningInstances().filter { $0.desk == nil }.map { $0.app.processIdentifier })
+        result = stillMain == mainPids ? "ok: abriu com a pasta certa, CLAUDE_CONFIG_DIR certo, fechou só ele" : "o Claude principal mudou!"
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(25))
+    print(result)
+}
+
+@main
+enum Main {
+    static func main() {
+        let args = CommandLine.arguments
+        if args.contains("--check") { selfCheck(); exit(0) }
+        if let i = args.firstIndex(of: "--launch-test"), i + 1 < args.count { MainActor.assumeIsolated { launchTest(dir: args[i + 1]) }; exit(0) }
+        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count { MainActor.assumeIsolated { snapshot(to: args[i + 1]) }; exit(0) }
+        ClaudeSwitcherApp.main()
+    }
+}
