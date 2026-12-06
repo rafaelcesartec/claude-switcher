@@ -4,7 +4,9 @@ set -e
 cd "${0:A:h}"
 APP="build/Claude Switcher.app"
 rm -rf build
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# light and dark icon (macOS 26+) plus the .icns older macOS uses; regenerate with icon/icon.swift
+cp icon/compiled/Assets.car icon/compiled/AppIcon.icns "$APP/Contents/Resources/"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14 ClaudeSwitcher.swift -o "$APP/Contents/MacOS/ClaudeSwitcher"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,6 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.claude-switcher</string>
   <key>CFBundleExecutable</key><string>ClaudeSwitcher</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
