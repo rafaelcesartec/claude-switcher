@@ -280,24 +280,24 @@ func photo(_ p: Profile) -> NSImage? {
 }
 
 /// The Claude app caches the account photo from claude.ai/api/account_avatar/<account>/…webp; pull its bytes out of the cache.
-func cachedAvatar(desk: String, account: String) -> Data? {
-    let dir = desk + "/Cache/Cache_Data"
+/// Only files changed after `since` are opened: the cache can hold 100k+ files, and reading dates is ~35x faster than opening them.
+func cachedAvatar(desk: String, account: String, since: Date) -> Data? {
+    let dir = URL(fileURLWithPath: desk + "/Cache/Cache_Data")
     let key = Data("claude.ai/api/account_avatar/\(account)/".utf8), riff = Data("RIFF".utf8)
-    guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
+    guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
     var best: (date: Date, data: Data)?
-    for n in names where n.hasSuffix("_0") {
-        let path = dir + "/" + n
-        guard let fh = FileHandle(forReadingAtPath: path) else { continue }
+    for url in files where url.lastPathComponent.hasSuffix("_0") {
+        let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        guard date > since, let fh = try? FileHandle(forReadingFrom: url) else { continue }
         let head = (try? fh.read(upToCount: 512)) ?? Data()
         try? fh.close()
-        guard head.range(of: key) != nil, let all = FileManager.default.contents(atPath: path),
+        guard head.range(of: key) != nil, let all = try? Data(contentsOf: url),
               let r = all.range(of: riff), r.lowerBound + 8 <= all.count else { continue }
         let size = all[(r.lowerBound + 4)..<(r.lowerBound + 8)].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
         let end = r.lowerBound + 8 + size
         guard end <= all.count else { continue }
         let img = Data(all[r.lowerBound..<end])
         guard NSImage(data: img) != nil else { continue }
-        let date = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
         if best == nil || date > best!.date { best = (date, img) }
     }
     return best?.data
@@ -314,7 +314,7 @@ final class Model: ObservableObject {
     @Published var message: String?
     @Published var multiple = false
     @Published var pendingId: String?   // an added account whose Claude app is waiting for the login
-    @Published var photoVersion = 0
+    @Published var photoVersion = 0 { didSet { photoCache = [:] } }
     var claude: String?
     private var pendingSince = Date()
     private var watchUntil = Date.distantPast  // just after a login: re-read name, plan and photo every 2 s
@@ -384,16 +384,21 @@ final class Model: ObservableObject {
     }
 
     private var lastPhotoScan: [String: Date] = [:]
+    private var refreshing = false  // one refresh at a time: a first photo search can take 10 s+
 
-    /// The cache can hold 100k+ files, so look at most every 10 minutes per account (every 6 s until a photo is found).
-    func photoDue(_ id: String) -> Bool {
-        let wait: TimeInterval = FileManager.default.fileExists(atPath: photoDir + "/" + id + "-claude") ? 600 : 6
-        if let t = lastPhotoScan[id], Date().timeIntervalSince(t) < wait { return false }
+    /// When this account's photo search is due, the date to search from (cache files older than the last search
+    /// or than the saved photo are skipped); at most every 10 minutes per account, every 6 s until a photo is found.
+    func photoSince(_ id: String) -> Date? {
+        let saved = (try? FileManager.default.attributesOfItem(atPath: photoDir + "/" + id + "-claude"))?[.modificationDate] as? Date
+        if let t = lastPhotoScan[id], Date().timeIntervalSince(t) < (saved == nil ? 6 : 600) { return nil }
+        let since = max(lastPhotoScan[id] ?? .distantPast, saved ?? .distantPast)
         lastPhotoScan[id] = Date()
-        return true
+        return since
     }
 
     func refreshInfo() {
+        guard !refreshing else { return }
+        refreshing = true
         let profiles = store.profiles
         Task.detached {
             var ids: [Identity] = []
@@ -410,16 +415,27 @@ final class Model: ObservableObject {
                     }
                 }
             }
-            // names first: the photo search reads the whole Claude cache and can take half a minute
+            // names first: a first photo search opens the whole Claude cache
             for (p, i) in zip(profiles, ids) {
-                if let account = i.account, await self.photoDue(p.id),
-                   let img = cachedAvatar(desk: p.desk ?? mainDesk, account: account) {
+                if let account = i.account, let since = await self.photoSince(p.id),
+                   let img = cachedAvatar(desk: p.desk ?? mainDesk, account: account, since: since) {
                     try? FileManager.default.createDirectory(atPath: photoDir, withIntermediateDirectories: true)
                     FileManager.default.createFile(atPath: photoDir + "/" + p.id + "-claude", contents: img)
                     await MainActor.run { self.photoVersion += 1 }
                 }
             }
+            await MainActor.run { self.refreshing = false }
         }
+    }
+
+    private var photoCache: [String: NSImage?] = [:]
+
+    /// The account photo, read from disk once per change instead of on every redraw.
+    func picture(_ p: Profile) -> NSImage? {
+        if let c = photoCache[p.id] { return c }
+        let img = photo(p)
+        photoCache[p.id] = img
+        return img
     }
 
     // MARK: closing and opening Claude
@@ -427,9 +443,8 @@ final class Model: ObservableObject {
     /// Asks every Claude instance in `list` to quit (Claude's own dialog may cancel) and waits up to 20 s.
     func quit(_ list: [Instance]) async -> Bool {
         for i in list { i.app.terminate() }
-        let pids = Set(list.map { $0.app.processIdentifier })
         for _ in 0..<80 {
-            if !runningInstances().contains(where: { pids.contains($0.app.processIdentifier) }) { return true }
+            if list.allSatisfy({ $0.app.isTerminated }) { return true }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         return false
@@ -719,7 +734,7 @@ struct Panel: View {
         } else {
             Hover { over in
                 HStack(spacing: 10) {
-                    Avatar(letter: String(m.title(p).prefix(1)).uppercased(), color: initialColor, photo: photo(p), size: 30)
+                    Avatar(letter: String(m.title(p).prefix(1)).uppercased(), color: initialColor, photo: m.picture(p), size: 30)
                         .id(m.photoVersion)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 0) {
@@ -762,7 +777,7 @@ struct ClaudeSwitcherApp: App {
         } label: {
             let p = m.active
             let letter = String((p.map { m.title($0) } ?? "?").prefix(1)).uppercased()
-            Image(nsImage: menuBadge(letter: letter, hex: initialColor, photo: p.flatMap(photo)))
+            Image(nsImage: menuBadge(letter: letter, hex: initialColor, photo: p.flatMap(m.picture)))
                 .id(m.photoVersion)
         }
         .menuBarExtraStyle(.window)
