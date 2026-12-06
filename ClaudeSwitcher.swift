@@ -318,7 +318,7 @@ final class Model: ObservableObject {
     @Published var activeId: String?
     @Published var busy: String?
     @Published var message: String?
-    @Published var multiple = false
+    @Published var openIds: Set<String> = []  // accounts whose Claude app is running; several can run side by side
     @Published var pendingId: String?   // an added account whose Claude app is waiting for the login
     @Published var photoVersion = 0 { didSet { photoCache = [:] } }
     var claude: String?
@@ -375,18 +375,14 @@ final class Model: ObservableObject {
     func refresh() { refreshRunning(); refreshInfo() }
 
     func refreshRunning() {
-        let inst = runningInstances()
-        multiple = inst.count > 1
-        if inst.count == 1, let p = store.profiles.first(where: { $0.desk == inst[0].desk }) {
-            // Claude was opened outside the app (Dock, update): the terminal follows whichever account is open
-            if p.id != activeId { writeActive(p) }
-        } else if let first = inst.first, let p = store.profiles.first(where: { $0.desk == first.desk }) {
-            activeId = p.id
-        } else {
-            let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
-        }
+        let open = runningInstances().compactMap { i in store.profiles.first { $0.desk == i.desk } }
+        openIds = Set(open.map(\.id))
+        let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
+        // the terminal follows the last account chosen; if that one's Claude closed (or Claude was opened
+        // outside the app, from the Dock or after an update), it follows one that is open
+        if let p = open.first, !openIds.contains(activeId ?? "") { writeActive(p) }
     }
 
     private var lastPhotoScan: [String: Date] = [:]
@@ -456,24 +452,52 @@ final class Model: ObservableObject {
         return false
     }
 
+    /// Opens this account's Claude next to the ones already open, or brings it to the front if it is open;
+    /// the terminal follows it. Nothing else closes: an account's Claude closes only when asked to.
     func use(_ p: Profile) {
         guard busy == nil, pendingId == nil else { return }
         message = nil
-        let inst = runningInstances()
-        if inst.count == 1, inst[0].desk == p.desk {
+        if let mine = runningInstances().first(where: { $0.desk == p.desk }) {
             writeActive(p)
-            inst[0].app.activate()
+            mine.app.activate()
             return
         }
         busy = p.id
         Task {
             defer { busy = nil; refresh() }
-            guard await quit(inst) else {
-                message = "Claude didn't quit (the switch may have been canceled in Claude itself). Nothing changed."
-                return
+            do {
+                try await launch(p)
+                writeActive(p)  // after the launch: until it shows as running, a refresh would hand the terminal back
+            } catch { message = "Couldn't open Claude: \(error.localizedDescription)" }
+        }
+    }
+
+    /// Working with one account: closes the other accounts' Claude, then opens this one (or brings it forward).
+    func useOnly(_ p: Profile) {
+        guard busy == nil, pendingId == nil else { return }
+        message = nil
+        busy = p.id
+        let others = runningInstances().filter { $0.desk != p.desk }
+        Task {
+            let closed = await quit(others)
+            busy = nil
+            if closed { use(p) } else {
+                message = "Another account's Claude didn't quit (it may have been canceled in Claude itself)."
+                refresh()
             }
-            writeActive(p)
-            do { try await launch(p) } catch { message = "Couldn't open Claude: \(error.localizedDescription)" }
+        }
+    }
+
+    /// Quits this account's Claude the way its own Quit does (Claude may ask first).
+    func close(_ p: Profile) {
+        guard busy == nil, pendingId == nil else { return }
+        let mine = runningInstances().filter { $0.desk == p.desk }
+        guard !mine.isEmpty else { return }
+        message = nil
+        busy = p.id
+        Task {
+            defer { busy = nil; refresh() }
+            if !(await quit(mine)) { message = "This account's Claude didn't quit (it may have been canceled in Claude itself)." }
         }
     }
 
@@ -498,9 +522,10 @@ final class Model: ObservableObject {
         }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
+        // always a new instance: with another account's Claude open, opening the main one would only bring that one forward
+        cfg.createsNewApplicationInstance = true
         if let desk = p.desk, let cli = p.cli {
             try FileManager.default.createDirectory(atPath: desk, withIntermediateDirectories: true)
-            cfg.createsNewApplicationInstance = true
             cfg.arguments = ["--user-data-dir=\(desk)"]
             // keeps the Code tab of this Claude on the same account as the terminal
             cfg.environment = ["CLAUDE_CONFIG_DIR": cli]
@@ -737,7 +762,6 @@ struct Panel: View {
                 }
                 .onTapGesture { m.addAccount() }
             }
-            if m.multiple { note("More than one Claude is open. Pick an account to keep only that one.") }
             if let msg = m.message { note(msg) }
             Divider().overlay(Color.line).padding(.vertical, 6)
             Hover { _ in Text("Quit").foregroundColor(.mute).padding(.leading, 40) }
@@ -753,7 +777,8 @@ struct Panel: View {
 
     @ViewBuilder
     func row(_ p: Profile) -> some View {
-        let i = m.info[p.id], on = p.id == m.activeId
+        // checked: every account whose Claude is open; with none open, the one the terminal uses
+        let i = m.info[p.id], on = m.openIds.isEmpty ? p.id == m.activeId : m.openIds.contains(p.id)
         if confirmDelete == p.id {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Delete \(m.title(p)) from this Mac?").foregroundColor(.ink)
@@ -778,20 +803,29 @@ struct Panel: View {
                         }
                     }
                     Spacer(minLength: 4)
+                    let open = m.openIds.contains(p.id)
                     if m.busy == p.id {
                         ProgressView().controlSize(.small)
-                    } else if over && p.cli != nil {
-                        Button { confirmDelete = p.id } label: { Image(systemName: "trash").foregroundColor(.mute) }
-                            .buttonStyle(.plain).help("Delete this account")
+                    } else if over && open {
+                        Button { m.close(p) } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundColor(.ink)
+                                .frame(width: 18, height: 18).background(Circle().fill(Color.line))
+                        }
+                        .buttonStyle(.plain).help("Close this account's Claude")
                     } else if on {
                         Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundColor(.accent)
+                            .help(open ? "This account's Claude is open" : "The claude command in Terminal uses this account")
                     }
                 }
             }
-            .onTapGesture { m.use(p) }
+            // ⌥-click: work with only this account
+            .onTapGesture { NSEvent.modifierFlags.contains(.option) ? m.useOnly(p) : m.use(p) }
             .contextMenu {
+                if m.openIds.contains(where: { $0 != p.id }) { Button("Use only this account") { m.useOnly(p) } }
+                if m.openIds.contains(p.id) { Button("Close") { m.close(p) } }
+                Divider()
                 Button("Choose photo…") { m.choosePhoto(p) }
-                if p.cli != nil { Button("Delete account…") { confirmDelete = p.id } }
+                if p.cli != nil { Button("Delete account…", role: .destructive) { confirmDelete = p.id } }
             }
         }
     }
@@ -802,13 +836,30 @@ struct Panel: View {
     }
 }
 
+/// Hosts the panel in a view that takes the first click. After a click brings an account's Claude to the front,
+/// the panel stays open but inactive, and AppKit would spend the next click only on activating it again.
+final class FirstClickHostingView<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+struct FirstClick<V: View>: NSViewRepresentable {
+    let content: V
+    func makeNSView(context: Context) -> FirstClickHostingView<V> {
+        let v = FirstClickHostingView(rootView: content)
+        v.sizingOptions = [.intrinsicContentSize]
+        return v
+    }
+    func updateNSView(_ v: FirstClickHostingView<V>, context: Context) { v.rootView = content }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView v: FirstClickHostingView<V>, context: Context) -> CGSize? { v.fittingSize }
+}
+
 // MARK: - App
 
 struct ClaudeSwitcherApp: App {
     @StateObject private var m = Model()
     var body: some Scene {
         MenuBarExtra {
-            Panel(m: m)
+            FirstClick(content: Panel(m: m))
         } label: {
             let p = m.active
             let letter = String((p.map { m.title($0) } ?? "?").prefix(1)).uppercased()

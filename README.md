@@ -7,9 +7,9 @@
 
 # Claude Switcher
 
-A small Mac menu bar app that lets you use **more than one Claude account on the same Mac**, one at a time, without switching macOS users, without the command line, and without installing another client.
+A small Mac menu bar app that lets you use **more than one Claude account on the same Mac**, one at a time or side by side, without switching macOS users, without the command line, and without installing another client.
 
-It shows your accounts the way Claude's own account picker does (photo, name and plan). Click an account and the Claude app quits and reopens already signed in to it. Each account's chats, projects and settings never mix.
+It shows your accounts the way Claude's own account picker does (photo, name and plan). Click an account and its Claude opens, already signed in, next to any other account's Claude that's open; nothing closes unless you ask. Each account's chats, projects and settings never mix.
 
 ![Switching from the personal account to the work one from the menu bar](docs/demo.gif)
 
@@ -17,9 +17,12 @@ It shows your accounts the way Claude's own account picker does (photo, name and
 
 ## What it does
 
-- **Switch accounts:** quits the current account's Claude and opens the chosen one's. The `claude` command in Terminal switches to the same account.
+- **Open an account:** click it. Its Claude opens next to the ones already open, say a personal and a work account at once; if it's open already, its window comes to the front. A check marks each account whose Claude is open.
+- **Close an account:** hover an open account and click the **×** that takes the check's place.
+- **Switch to one account:** right-click it and choose **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
+- **Terminal:** the `claude` command uses the last account you clicked; its photo is the one in the menu bar.
 - **Add an account:** opens an empty Claude on its sign-in screen. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
-- **Delete an account:** quits its Claude, signs it out and moves its folders to the Trash.
+- **Delete an account:** right-click it and choose **Delete account…**. Its Claude quits, it gets signed out and its folders go to the Trash.
 
 ## Requirements
 
@@ -59,6 +62,8 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 
 ## Limitations
 
+- Side by side, every account's Claude is called "Claude" and has the same icon in the Dock and in Cmd-Tab; the menu bar panel shows which ones are open.
+- Adding an account closes every open Claude first, so its sign-in lands in the new one.
 - Works only with `zsh`, the default macOS shell.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
 - For an account added through the app, the `claude` command in Terminal asks you to sign in the first time. The Code tab inside the Claude app works normally.
