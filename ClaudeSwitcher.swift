@@ -282,16 +282,20 @@ func photo(_ p: Profile) -> NSImage? {
 /// The Claude app caches the account photo from claude.ai/api/account_avatar/<account>/…webp; pull its bytes out of the cache.
 /// Only files changed after `since` are opened: the cache can hold 100k+ files, and reading dates is ~35x faster than opening them.
 func cachedAvatar(desk: String, account: String, since: Date) -> Data? {
-    let dir = URL(fileURLWithPath: desk + "/Cache/Cache_Data")
+    let dir = desk + "/Cache/Cache_Data"
     let key = Data("claude.ai/api/account_avatar/\(account)/".utf8), riff = Data("RIFF".utf8)
-    guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+    // plain names and lstat: URLs with prefetched dates would keep 100k+ objects (~150 MB) alive during the search
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
     var best: (date: Date, data: Data)?
-    for url in files where url.lastPathComponent.hasSuffix("_0") {
-        let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        guard date > since, let fh = try? FileHandle(forReadingFrom: url) else { continue }
+    for n in names where n.hasSuffix("_0") {
+        let path = dir + "/" + n
+        var st = stat()
+        guard lstat(path, &st) == 0 else { continue }
+        let date = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1e9)
+        guard date > since, let fh = FileHandle(forReadingAtPath: path) else { continue }
         let head = (try? fh.read(upToCount: 512)) ?? Data()
         try? fh.close()
-        guard head.range(of: key) != nil, let all = try? Data(contentsOf: url),
+        guard head.range(of: key) != nil, let all = FileManager.default.contents(atPath: path),
               let r = all.range(of: riff), r.lowerBound + 8 <= all.count else { continue }
         let size = all[(r.lowerBound + 4)..<(r.lowerBound + 8)].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
         let end = r.lowerBound + 8 + size
