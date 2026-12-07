@@ -272,6 +272,11 @@ func dockDir(_ p: Profile) -> String? {
     p.desk.map { ($0 as NSString).deletingLastPathComponent + "/dock.noindex" }
 }
 
+/// The Claude app itself, never one of the labelled copies (they share its bundle id).
+func claudeApp() -> URL? {
+    NSWorkspace.shared.urlsForApplications(withBundleIdentifier: claudeBundle).first { !$0.path.contains("/dock.noindex/") }
+}
+
 func runningInstances() -> [Instance] {
     NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundle)
         .filter { !$0.isTerminated }
@@ -389,9 +394,17 @@ final class Model: ObservableObject {
                 guard let app, app.bundleIdentifier == claudeBundle else { return }
                 let launched = n == NSWorkspace.didLaunchApplicationNotification
                 Task { @MainActor in
-                    if launched { self?.reopenIfBare(app) }
+                    if launched { self?.reopenIfBare(app) } else { self?.refreshCopies() }
                     self?.refreshRunning()
                 }
+            }
+        }
+        // light or dark look switched: the closed accounts' Dock icons follow now, an open one once it closes
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+                                                            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)  // until the system's icons have the new look
+                self?.refreshCopies()
             }
         }
         Task.detached { let c = findClaude(); await MainActor.run { self.claude = c; self.refreshInfo() } }
@@ -571,7 +584,7 @@ final class Model: ObservableObject {
     }
 
     func launch(_ p: Profile, labelled: Bool = true) async throws {
-        guard var url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundle) else {
+        guard var url = claudeApp() else {
             throw NSError(domain: "claude-switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "the Claude app isn't installed"])
         }
         let cfg = NSWorkspace.OpenConfiguration()
@@ -599,9 +612,12 @@ final class Model: ObservableObject {
         let copy = dir + "/" + name + ".app"
         let version = { (app: String) in NSDictionary(contentsOfFile: app + "/Contents/Info.plist")?["CFBundleVersion"] as? String }
         let badge = menuBadge(letter: String(title(p).prefix(1)).uppercased(), hex: initialColor, photo: picture(p))
-        let stamp = badge.tiffRepresentation ?? Data(), stampFile = dir + "/badge.tiff"
+        // Claude's icon comes in the system's light or dark look, and the one taken here stays: the look is in the stamp
+        let theme = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? ""
+        let stamp = (badge.tiffRepresentation ?? Data()) + Data(theme.utf8), stampFile = dir + "/icon.stamp"
         // The icon is set only on a fresh clone: macOS doesn't let us change an app that has run, and a failed change
-        // leaves it with no icon. So a renamed account, a new photo, an updated Claude or a lost icon means cloning again.
+        // leaves it with no icon. So a renamed account, a new photo, a new light or dark look, an updated Claude or a
+        // lost icon means cloning again.
         let fresh = fm.fileExists(atPath: copy) && fm.fileExists(atPath: copy + "/Icon\r")
             && version(copy) == version(claude.path) && fm.contents(atPath: stampFile) == stamp
         if !fresh {
@@ -620,6 +636,16 @@ final class Model: ObservableObject {
             if NSWorkspace.shared.setIcon(icon, forFile: copy, options: []) { fm.createFile(atPath: stampFile, contents: stamp) }
         }
         return URL(fileURLWithPath: copy)
+    }
+
+    /// Brings the labelled copies of accounts whose Claude is closed up to date (a running one can't change).
+    func refreshCopies() {
+        guard let claude = claudeApp() else { return }
+        let open = Set(runningInstances().compactMap(\.desk))
+        for p in store.profiles where p.desk.map({ !open.contains($0) }) == true
+            && dockDir(p).map({ FileManager.default.fileExists(atPath: $0) }) == true {
+            _ = labelledCopy(of: claude, for: p)
+        }
     }
 
     /// A labelled copy opened from the Dock (a tile kept there) starts without its account's folder and would show
@@ -756,16 +782,23 @@ final class Model: ObservableObject {
     }
 }
 
-// MARK: - Look (Claude's dark sidebar)
+// MARK: - Look (Claude's sidebar, light or dark like the system)
 
 extension Color {
     init(hex: String) {
         let v = UInt64(hex.dropFirst(), radix: 16) ?? 0x888888
         self.init(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)
     }
-    static let bg = Color(hex: "#1F1E1D"), hover = Color(hex: "#2C2B28"), ink = Color(hex: "#ECEAE4")
-    static let mute = Color(hex: "#9B978E"), line = Color(hex: "#34322F"), accent = Color(hex: "#D97757")
-    static let danger = Color(hex: "#E5675A")
+    /// One color for the light look and one for the dark; the panel follows the system's.
+    init(light: String, dark: String) {
+        self.init(nsColor: NSColor(name: nil) { a in
+            NSColor(Color(hex: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+        })
+    }
+    static let bg = Color(light: "#F5F4ED", dark: "#1F1E1D"), hover = Color(light: "#E8E6DC", dark: "#2C2B28")
+    static let ink = Color(light: "#1F1E1D", dark: "#ECEAE4"), mute = Color(light: "#73726C", dark: "#9B978E")
+    static let line = Color(light: "#DEDCD1", dark: "#34322F"), accent = Color(light: "#C96442", dark: "#D97757")
+    static let danger = Color(light: "#C4463A", dark: "#E5675A")
 }
 
 /// The app's symbol (made by icon/icon.swift), as a template so macOS tints it to match the menu bar.
@@ -777,8 +810,10 @@ let menuSymbol: NSImage = {
 }()
 
 /// The app icon for the panel header, copied to a plain bitmap: drawn directly, the system's icon image dims the
-/// whole SwiftUI panel. shortcut: light or dark is picked once, at launch; a theme change shows after a relaunch.
-let appIcon: NSImage = {
+/// whole SwiftUI panel. The system hands out the icon in its current light or dark look, so one copy per look.
+@MainActor private var appIcons: [Bool: NSImage] = [:]
+@MainActor func appIcon(dark: Bool) -> NSImage {
+    if let i = appIcons[dark] { return i }
     let src = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -788,8 +823,9 @@ let appIcon: NSImage = {
     NSGraphicsContext.restoreGraphicsState()
     let img = NSImage(size: NSSize(width: 32, height: 32))
     img.addRepresentation(rep)
+    appIcons[dark] = img
     return img
-}()
+}
 
 func menuBadge(letter: String, hex: String, photo: NSImage?) -> NSImage {
     let s: CGFloat = 18
@@ -841,12 +877,13 @@ struct Hover<Content: View>: View {
 
 struct Panel: View {
     @ObservedObject var m: Model
+    @Environment(\.colorScheme) private var scheme
     @State private var confirmDelete: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Image(nsImage: appIcon).resizable().frame(width: 22, height: 22)
+                Image(nsImage: appIcon(dark: scheme == .dark)).resizable().frame(width: 22, height: 22)
                 Text("Claude Switcher").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink)
             }
             .padding(.horizontal, 10).padding(.top, 4)
@@ -878,7 +915,6 @@ struct Panel: View {
         .padding(8)
         .frame(width: 300)
         .background(Color.bg)
-        .environment(\.colorScheme, .dark)
         .onAppear { confirmDelete = nil; m.refresh() }
     }
 

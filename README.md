@@ -64,6 +64,7 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 
 ## Limitations
 
+- An added account's Dock icon is drawn in the light or dark look of when it was made; switch the look while that account's Claude is open and its icon catches up once it quits (macOS doesn't let a running app's icon change, nor a changed copy of Claude run).
 - The main account keeps Claude's own name and icon. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
 - Adding an account closes every open Claude first, so its sign-in lands in the new one.
 - Works only with `zsh`, the default macOS shell.
