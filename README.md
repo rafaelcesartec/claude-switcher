@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
-    <img src="docs/icon-light.png" alt="Claude Switcher icon: Claude's symbol inside two switch arrows" width="128">
+    <img src="docs/icon-light.png" alt="Claude Switcher icon: two overlapping accounts, the front one with a spark" width="128">
   </picture>
 </p>
 

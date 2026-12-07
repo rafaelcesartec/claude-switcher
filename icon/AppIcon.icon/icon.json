@@ -20,8 +20,8 @@
       "layers" : [
         {
           "glass" : false,
-          "image-name" : "star.png",
-          "name" : "star"
+          "image-name" : "front.png",
+          "name" : "front"
         },
         {
           "fill-specializations" : [
@@ -38,8 +38,8 @@
             }
           ],
           "glass" : false,
-          "image-name" : "arrows.png",
-          "name" : "arrows"
+          "image-name" : "back.png",
+          "name" : "back"
         }
       ],
       "name" : "Foreground",
