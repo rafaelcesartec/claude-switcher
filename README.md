@@ -21,6 +21,7 @@ It shows your accounts the way Claude's own account picker does (photo, name and
 - **Close an account:** hover an open account and click the **×** that takes the check's place.
 - **Switch to one account:** right-click it and choose **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
 - **Terminal:** the `claude` command uses the last account you clicked; its photo is the one in the menu bar.
+- **Tell them apart in the Dock:** an added account's Claude shows up as "Claude – account name", with the account's photo on its icon. Keep it in the Dock if you like: clicking it there opens that account.
 - **Add an account:** opens an empty Claude on its sign-in screen. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
 - **Delete an account:** right-click it and choose **Delete account…**. Its Claude quits, it gets signed out and its folders go to the Trash.
 
@@ -45,6 +46,7 @@ The app goes to `~/Applications` and shows up in the menu bar. To have it open w
 - The first account is the one Claude already uses, in its usual folders.
 - Each new account gets its own folders in `~/.claude-contas/conta-N/`: `app` for the Claude app (`--user-data-dir`) and `code` for Claude Code (`CLAUDE_CONFIG_DIR`).
 - The account list lives in `~/.config/claude-contas/`.
+- An added account's Claude opens from its own copy of the Claude app, in `~/.claude-contas/conta-N/dock.noindex/`, named after the account and with its photo on the icon. The copy is an APFS clone, so it takes no disk space, and nothing inside the app changes, so Claude's signature and logins hold. It's made again when Claude updates or the account's name or photo changes.
 - For the `claude` command to follow the chosen account, the app adds a short block to `~/.zshrc`, between the lines `# >>> alternador-de-contas >>>` and `# <<< alternador-de-contas <<<`. To remove it, delete that block.
 - Photo, name and plan are read from the files Claude itself saves on your Mac. The app never reads passwords or sign-in tokens, and sends nothing over the internet.
 
@@ -62,7 +64,7 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 
 ## Limitations
 
-- Side by side, every account's Claude is called "Claude" and has the same icon in the Dock and in Cmd-Tab; the menu bar panel shows which ones are open.
+- The main account keeps Claude's own name and icon. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
 - Adding an account closes every open Claude first, so its sign-in lands in the new one.
 - Works only with `zsh`, the default macOS shell.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.

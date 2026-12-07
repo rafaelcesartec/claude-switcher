@@ -267,6 +267,11 @@ func appIdentity(desk: String) -> (name: String, plan: String?)? {
 
 struct Instance { let app: NSRunningApplication; let desk: String? }
 
+/// Where an added account keeps its labelled copy of Claude, next to its data; .noindex keeps it out of Spotlight.
+func dockDir(_ p: Profile) -> String? {
+    p.desk.map { ($0 as NSString).deletingLastPathComponent + "/dock.noindex" }
+}
+
 func runningInstances() -> [Instance] {
     NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundle)
         .filter { !$0.isTerminated }
@@ -274,6 +279,39 @@ func runningInstances() -> [Instance] {
             let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(app.processIdentifier)"]).out
             return Instance(app: app, desk: userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
+}
+
+// Closing Claude's window with the red button only hides it: the app keeps running. Public APIs can't tell a hidden
+// window from a minimized one, so ask SkyLight (private, the window server's own library).
+private let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+private let skyConn = dlsym(sky, "SLSMainConnectionID").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
+private let skyOrderedIn = dlsym(sky, "SLSWindowIsOrderedIn")
+    .map { unsafeBitCast($0, to: (@convention(c) (Int32, UInt32, UnsafeMutablePointer<UInt8>) -> Int32).self) }
+private let skyTags = dlsym(sky, "SLSGetWindowTags")
+    .map { unsafeBitCast($0, to: (@convention(c) (Int32, UInt32, UnsafeMutablePointer<UInt64>, Int32) -> Int32).self) }
+private let minimizedTag: UInt64 = 1 << 60  // set on minimized windows, not on hidden ones (seen on macOS 27)
+
+/// Whether this Claude shows a window: on screen, minimized to the Dock, or hidden with Cmd-H.
+/// shortcut: a window on another Space or in fullscreen wasn't tested; without SkyLight every running Claude counts as open.
+func hasWindow(_ app: NSRunningApplication) -> Bool {
+    guard !app.isHidden, let skyConn, let skyOrderedIn, let skyTags else { return true }
+    let c = skyConn(), pid = app.processIdentifier
+    let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.contains { w in
+        guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
+              let n = w[kCGWindowNumber as String] as? UInt32 else { return false }
+        var on: UInt8 = 0, tags: UInt64 = 0
+        return (skyOrderedIn(c, n, &on) == 0 && on != 0) || (skyTags(c, n, &tags, 64) == 0 && tags & minimizedTag != 0)
+    }
+}
+
+/// Brings back the window of a Claude running with its window closed, the way clicking its Dock icon does.
+func reopen(_ app: NSRunningApplication) {
+    let ev = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+                                    targetDescriptor: NSAppleEventDescriptor(processIdentifier: app.processIdentifier),
+                                    returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    _ = try? ev.sendEvent(options: [.noReply], timeout: 3)
+    app.activate()
 }
 
 /// A photo the user picked wins; otherwise the one the Claude app downloaded for this account.
@@ -319,6 +357,8 @@ final class Model: ObservableObject {
     @Published var busy: String?
     @Published var message: String?
     @Published var openIds: Set<String> = []  // accounts whose Claude app is running; several can run side by side
+    @Published var windowIds: Set<String> = []  // of those, the ones showing a window: the check in the list
+    private var instances: [(id: String, app: NSRunningApplication)] = []
     @Published var pendingId: String?   // an added account whose Claude app is waiting for the login
     @Published var photoVersion = 0 { didSet { photoCache = [:] } }
     var claude: String?
@@ -333,6 +373,7 @@ final class Model: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.checkPending()
+                self.refreshWindows()  // closing a window sends no notification
                 if Date() < self.watchUntil { self.refreshInfo() }
             }
         }
@@ -345,8 +386,12 @@ final class Model: ObservableObject {
         for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                guard app?.bundleIdentifier == claudeBundle else { return }
-                Task { @MainActor in self?.refreshRunning() }
+                guard let app, app.bundleIdentifier == claudeBundle else { return }
+                let launched = n == NSWorkspace.didLaunchApplicationNotification
+                Task { @MainActor in
+                    if launched { self?.reopenIfBare(app) }
+                    self?.refreshRunning()
+                }
             }
         }
         Task.detached { let c = findClaude(); await MainActor.run { self.claude = c; self.refreshInfo() } }
@@ -375,14 +420,23 @@ final class Model: ObservableObject {
     func refresh() { refreshRunning(); refreshInfo() }
 
     func refreshRunning() {
-        let open = runningInstances().compactMap { i in store.profiles.first { $0.desk == i.desk } }
+        let found = runningInstances().compactMap { i in store.profiles.first { $0.desk == i.desk }.map { (p: $0, app: i.app) } }
+        let open = found.map(\.p)
         openIds = Set(open.map(\.id))
+        instances = found.map { ($0.p.id, $0.app) }
+        refreshWindows()
         let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
         // the terminal follows the last account chosen; if that one's Claude closed (or Claude was opened
         // outside the app, from the Dock or after an update), it follows one that is open
         if let p = open.first, !openIds.contains(activeId ?? "") { writeActive(p) }
+    }
+
+    /// Only the check: the terminal and Close still follow the running Claude (its window may just be closed).
+    func refreshWindows() {
+        let ids = Set(instances.filter { !$0.app.isTerminated && hasWindow($0.app) }.map(\.id))
+        if ids != windowIds { windowIds = ids }
     }
 
     private var lastPhotoScan: [String: Date] = [:]
@@ -459,7 +513,7 @@ final class Model: ObservableObject {
         message = nil
         if let mine = runningInstances().first(where: { $0.desk == p.desk }) {
             writeActive(p)
-            mine.app.activate()
+            if hasWindow(mine.app) { mine.app.activate() } else { reopen(mine.app) }
             return
         }
         busy = p.id
@@ -516,8 +570,8 @@ final class Model: ObservableObject {
         try? rcSet(rc, on: true).write(toFile: f, atomically: true, encoding: .utf8)
     }
 
-    func launch(_ p: Profile) async throws {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundle) else {
+    func launch(_ p: Profile, labelled: Bool = true) async throws {
+        guard var url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundle) else {
             throw NSError(domain: "claude-switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "the Claude app isn't installed"])
         }
         let cfg = NSWorkspace.OpenConfiguration()
@@ -529,8 +583,59 @@ final class Model: ObservableObject {
             cfg.arguments = ["--user-data-dir=\(desk)"]
             // keeps the Code tab of this Claude on the same account as the terminal
             cfg.environment = ["CLAUDE_CONFIG_DIR": cli]
+            if labelled, let copy = labelledCopy(of: url, for: p) { url = copy }
         }
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+    }
+
+    /// An added account's Claude opens from its own copy of Claude.app, named after the account and badged with its
+    /// photo, so the Dock and Cmd-Tab tell the open accounts apart (the main account keeps Claude's own icon).
+    /// The copy is an APFS clone: it takes no disk space, and nothing inside the bundle changes, so Claude's
+    /// signature and its saved logins still hold. nil = no copy (not APFS): open Claude itself.
+    func labelledCopy(of claude: URL, for p: Profile) -> URL? {
+        guard let dir = dockDir(p) else { return nil }
+        let fm = FileManager.default
+        let name = "Claude – " + title(p).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let copy = dir + "/" + name + ".app"
+        let version = { (app: String) in NSDictionary(contentsOfFile: app + "/Contents/Info.plist")?["CFBundleVersion"] as? String }
+        let badge = menuBadge(letter: String(title(p).prefix(1)).uppercased(), hex: initialColor, photo: picture(p))
+        let stamp = badge.tiffRepresentation ?? Data(), stampFile = dir + "/badge.tiff"
+        // The icon is set only on a fresh clone: macOS doesn't let us change an app that has run, and a failed change
+        // leaves it with no icon. So a renamed account, a new photo, an updated Claude or a lost icon means cloning again.
+        let fresh = fm.fileExists(atPath: copy) && fm.fileExists(atPath: copy + "/Icon\r")
+            && version(copy) == version(claude.path) && fm.contents(atPath: stampFile) == stamp
+        if !fresh {
+            try? fm.removeItem(atPath: dir)  // old copies of this account go with the folder
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            guard clonefile(claude.path, copy, 0) == 0 else { return nil }
+            let base = NSWorkspace.shared.icon(forFile: claude.path)
+            let icon = NSImage(size: NSSize(width: 1024, height: 1024), flipped: false) { _ in
+                base.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+                let spot = NSRect(x: 600, y: 90, width: 330, height: 330)  // bottom right, over the icon's edge
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: spot.insetBy(dx: -14, dy: -14)).fill()
+                badge.draw(in: spot)
+                return true
+            }
+            if NSWorkspace.shared.setIcon(icon, forFile: copy, options: []) { fm.createFile(atPath: stampFile, contents: stamp) }
+        }
+        return URL(fileURLWithPath: copy)
+    }
+
+    /// A labelled copy opened from the Dock (a tile kept there) starts without its account's folder and would show
+    /// the main account: quit it and open the account it belongs to.
+    func reopenIfBare(_ app: NSRunningApplication) {
+        guard let dir = app.bundleURL?.deletingLastPathComponent().standardizedFileURL.path,
+              let p = store.profiles.first(where: { dockDir($0).map { URL(fileURLWithPath: $0).standardizedFileURL.path } == dir })
+        else { return }
+        let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(app.processIdentifier)"]).out
+        guard userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)) != p.desk else { return }
+        Task {
+            guard await quit([Instance(app: app, desk: nil)]) else { return }
+            // let the Dock drop the quit one first, or the account's Claude gets a second tile beside the kept one
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            use(p)
+        }
     }
 
     // MARK: adding: the login happens in the Claude app itself
@@ -555,7 +660,8 @@ final class Model: ObservableObject {
                 return
             }
             do {
-                try await launch(p)
+                // Claude itself, not a labelled copy: the login's claude:// link goes to Claude's own bundle
+                try await launch(p, labelled: false)
                 pendingId = p.id
                 pendingSince = Date()
             } catch {
@@ -626,6 +732,7 @@ final class Model: ObservableObject {
             await Task.detached { _ = run(claude, ["auth", "logout"], env: cliEnv(p)) }.value
         }
         let fm = FileManager.default
+        if let dir = dockDir(p) { try? fm.removeItem(atPath: dir) }  // the labelled copy of Claude, made again when needed
         for path in [p.desk, p.cli, photoDir + "/" + p.id, photoDir + "/" + p.id + "-claude"].compactMap({ $0 }) where fm.fileExists(atPath: path) {
             try? fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
         }
@@ -777,8 +884,8 @@ struct Panel: View {
 
     @ViewBuilder
     func row(_ p: Profile) -> some View {
-        // checked: every account whose Claude is open; with none open, the one the terminal uses
-        let i = m.info[p.id], on = m.openIds.isEmpty ? p.id == m.activeId : m.openIds.contains(p.id)
+        // checked: every account whose Claude shows a window; with no Claude running, the one the terminal uses
+        let i = m.info[p.id], on = m.openIds.isEmpty ? p.id == m.activeId : m.windowIds.contains(p.id)
         if confirmDelete == p.id {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Delete \(m.title(p)) from this Mac?").foregroundColor(.ink)
@@ -894,6 +1001,18 @@ func selfCheck() {
     }
     precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
     precondition(planName("claude_team_plus") == "Team Plus")
+    // the window rule, on a window of our own (invisible): shown and minimized count, closed (ordered out) doesn't
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+    w.isReleasedWhenClosed = false
+    w.alphaValue = 0
+    let me = NSRunningApplication.current, settle = { RunLoop.main.run(until: Date().addingTimeInterval(1)) }
+    w.orderFront(nil); settle()
+    precondition(hasWindow(me), "window shown")
+    w.miniaturize(nil); settle()
+    precondition(hasWindow(me), "window minimized")
+    w.deminiaturize(nil); settle(); w.orderOut(nil); settle()
+    precondition(!hasWindow(me), "window closed")
     print("self-check ok")
 }
 
@@ -925,12 +1044,13 @@ func launchTest(dir: String) {
             mine = runningInstances().filter { $0.desk == p.desk }
         }
         guard mine.count == 1 else { result = "test instances: \(mine.count)"; return }
+        guard mine[0].app.bundleURL?.path.contains("/dock.noindex/Claude – ") == true else { result = "not opened from the labelled copy"; return }
         let env = run("/bin/ps", ["-E", "-o", "command=", "-p", "\(mine[0].app.processIdentifier)"]).out
         guard env.contains("CLAUDE_CONFIG_DIR=" + p.cli!) else { result = "CLAUDE_CONFIG_DIR missing"; return }
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         guard await m.quit(mine) else { result = "didn't quit"; return }
         let stillMain = Set(runningInstances().filter { $0.desk == nil }.map { $0.app.processIdentifier })
-        result = stillMain == mainPids ? "ok: opened with the right folder and CLAUDE_CONFIG_DIR, quit only that one" : "the main Claude changed!"
+        result = stillMain == mainPids ? "ok: opened from the labelled copy with the right folder and CLAUDE_CONFIG_DIR, quit only that one" : "the main Claude changed!"
     }
     RunLoop.main.run(until: Date().addingTimeInterval(25))
     print(result)
