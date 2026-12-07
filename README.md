@@ -11,7 +11,7 @@ A small Mac menu bar app that lets you use **more than one Claude account on the
 
 It shows your accounts the way Claude's own account picker does (photo, name and plan). Click an account and its Claude opens, already signed in, next to any other account's Claude that's open; nothing closes unless you ask. Each account's chats, projects and settings never mix.
 
-![Switching from the personal account to the work one from the menu bar](docs/demo.gif)
+![Opening a second account's Claude next to the first from the menu bar](docs/demo.gif)
 
 > Independent project, not affiliated with Anthropic. "Claude" is a trademark of Anthropic.
 
