@@ -666,7 +666,8 @@ final class Model: ObservableObject {
 
     // MARK: adding: the login happens in the Claude app itself
 
-    /// Closes the open Claude and opens an empty one on its login screen; the account shows up once that login is done.
+    /// Opens an empty Claude on its login screen, next to the ones already open; the account shows up once that login
+    /// is done. The browser's sign-in hands back to the newest Claude, and a Claude that didn't start a sign-in ignores it.
     func addAccount() {
         guard pendingId == nil, busy == nil else { return }
         var n = 2
@@ -680,11 +681,6 @@ final class Model: ObservableObject {
         busy = p.id
         Task {
             defer { busy = nil }
-            guard await quit(runningInstances()) else {
-                message = "Claude didn't quit (it may have been canceled in Claude itself). Nothing changed."
-                await erase(p, logout: false)
-                return
-            }
             do {
                 // Claude itself, not a labelled copy: the login's claude:// link goes to Claude's own bundle
                 try await launch(p, labelled: false)
@@ -905,11 +901,13 @@ struct Panel: View {
                     }
                 }
                 .onTapGesture { m.addAccount() }
+                .rowButton("Add account") { m.addAccount() }
             }
             if let msg = m.message { note(msg) }
             Divider().overlay(Color.line).padding(.vertical, 6)
             Hover { _ in Text("Quit").foregroundColor(.mute).padding(.leading, 40) }
                 .onTapGesture { NSApp.terminate(nil) }
+                .rowButton("Quit Claude Switcher") { NSApp.terminate(nil) }
         }
         .font(.system(size: 13.5))
         .padding(8)
@@ -963,6 +961,14 @@ struct Panel: View {
             }
             // ⌥-click: work with only this account
             .onTapGesture { NSEvent.modifierFlags.contains(.option) ? m.useOnly(p) : m.use(p) }
+            .rowButton([m.title(p), i?.plan, m.openIds.contains(p.id) ? "open" : nil,
+                        p.id == m.activeId ? "used by the claude command in Terminal" : nil].compactMap { $0 }.joined(separator: ", ")) { m.use(p) }
+            .accessibilityActions {
+                if m.openIds.contains(where: { $0 != p.id }) { Button("Use only this account") { m.useOnly(p) } }
+                if m.openIds.contains(p.id) { Button("Close") { m.close(p) } }
+                Button("Choose photo…") { m.choosePhoto(p) }
+                if p.cli != nil { Button("Delete account…") { confirmDelete = p.id } }
+            }
             .contextMenu {
                 if m.openIds.contains(where: { $0 != p.id }) { Button("Use only this account") { m.useOnly(p) } }
                 if m.openIds.contains(p.id) { Button("Close") { m.close(p) } }
@@ -976,6 +982,14 @@ struct Panel: View {
     func note(_ s: String) -> some View {
         Text(s).font(.system(size: 11)).foregroundColor(.accent)
             .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).padding(.vertical, 4)
+    }
+}
+
+extension View {
+    /// A row that acts on a click, read by VoiceOver as one button.
+    func rowButton(_ label: String, action: @escaping () -> Void) -> some View {
+        accessibilityElement(children: .ignore).accessibilityLabel(label).accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
 

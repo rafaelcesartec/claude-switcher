@@ -22,7 +22,7 @@ It shows your accounts the way Claude's own account picker does (photo, name and
 - **Switch to one account:** right-click it and choose **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
 - **Terminal:** the `claude` command uses the last account you clicked; its photo is the one in the menu bar.
 - **Tell them apart in the Dock:** an added account's Claude shows up as "Claude – account name", with the account's photo on its icon. Keep it in the Dock if you like: clicking it there opens that account.
-- **Add an account:** opens an empty Claude on its sign-in screen. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
+- **Add an account:** opens an empty Claude on its sign-in screen, next to the ones already open. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
 - **Delete an account:** right-click it and choose **Delete account…**. Its Claude quits, it gets signed out and its folders go to the Trash.
 
 ## Requirements
@@ -66,7 +66,6 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 
 - An added account's Dock icon is drawn in the light or dark look of when it was made; switch the look while that account's Claude is open and its icon catches up once it quits (macOS doesn't let a running app's icon change, nor a changed copy of Claude run).
 - The main account keeps Claude's own name and icon. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
-- Adding an account closes every open Claude first, so its sign-in lands in the new one.
 - Works only with `zsh`, the default macOS shell.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
 - For an account added through the app, the `claude` command in Terminal asks you to sign in the first time. The Code tab inside the Claude app works normally.
