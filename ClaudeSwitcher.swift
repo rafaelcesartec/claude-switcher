@@ -43,7 +43,7 @@ let rcEnd = "# <<< alternador-de-contas <<<"
 // zsh code, kept as written: a raw string, so \t stays \t
 let rcBlock = #"""
 \#(rcBegin)
-# claude: Claude Code, opening the default account first, or asking which one each time.
+# claude: Claude Code, asking first which account to open, or opening the default one (claude --account).
 # claude --account: sets the default account, or makes claude ask each time.
 # claude --account <name|number> [options]: opens that account this time only.
 _claude_accounts() {  # the accounts the Claude Switcher app lists: slugs, names, dirs
@@ -115,16 +115,16 @@ _claude_menu() {  # $1 = title, $2 = the line selected first, the rest = "label<
 _claude_setup() {  # claude --account: $1 = the default account's folder
   local f=$HOME/.config/claude-contas REPLY sel
   local -a items
-  local asks=; [[ -e $f/ask ]] && asks=1
+  local asks=; [[ -e $f/fixed ]] || asks=1
   if [[ -n $asks ]]; then _claude_items "$1"; else _claude_items "$1" 1; fi  # with ask on, no account is marked
   sel=$REPLY
   items+=("Ask each time"$'\t'"choose when claude starts${asks:+  ·  on}")
   [[ -n $asks ]] && sel=${#items}
   _claude_menu "which account does claude open?" $sel "${items[@]}" || return 0
   if (( REPLY > ${#dirs} )); then
-    : > "$f/ask"; print -r -- $'\e[32m✓\e[0m claude asks which account each time.'
+    rm -f "$f/fixed"; print -r -- $'\e[32m✓\e[0m claude asks which account each time.'
   else
-    print -rn -- "${dirs[REPLY]}" > "$f/active-cli"; rm -f "$f/ask"
+    print -rn -- "${dirs[REPLY]}" > "$f/active-cli"; : > "$f/fixed"
     print -r -- $'\e[32m✓\e[0m claude opens '"${names[REPLY]%% · *}."
   fi
 }
@@ -142,7 +142,7 @@ claude() {
     _claude_find "$1" || { print -r -- "No account named $1."; _claude_list "$d"; return 1; }
     shift; d=${dirs[REPLY]}
   # asks only with a person at the keyboard; a script or a pipe gets the default
-  elif [[ -e $f/ask && -t 0 && -t 1 ]] && (( ${#dirs} > 1 )); then
+  elif [[ ! -e $f/fixed && -t 0 && -t 1 ]] && (( ${#dirs} > 1 )); then
     _claude_items "$d" 1
     _claude_menu "choose an account" $REPLY "${items[@]}" || return 1
     d=${dirs[REPLY]}
@@ -580,8 +580,9 @@ final class Model: ObservableObject {
     /// Under Terminal in the panel: the claude command asks which account each time, or opens this one.
     /// `claude --account` in Terminal changes the same two files.
     func setTerminal(ask: Bool, account p: Profile?) {
-        if ask { FileManager.default.createFile(atPath: cfgDir + "/ask", contents: nil) }
-        else { try? FileManager.default.removeItem(atPath: cfgDir + "/ask") }
+        // asking is the default: only a file named fixed makes claude open the default account straight away
+        if ask { try? FileManager.default.removeItem(atPath: cfgDir + "/fixed") }
+        else { FileManager.default.createFile(atPath: cfgDir + "/fixed", contents: nil) }
         if let p { writeActive(p) }
         asks = ask
     }
@@ -597,7 +598,7 @@ final class Model: ObservableObject {
         let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
-        asks = FileManager.default.fileExists(atPath: cfgDir + "/ask")
+        asks = !FileManager.default.fileExists(atPath: cfgDir + "/fixed")
     }
 
     /// Only the check: the terminal and Close still follow the running Claude (its window may just be closed).

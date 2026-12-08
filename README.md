@@ -20,9 +20,9 @@ It shows your accounts the way Claude's own account picker does (photo, name and
 - **Open an account:** click it. Its Claude opens next to the ones already open, say a personal and a work account at once; if it's open already, its window comes to the front. A check marks each account whose Claude is open.
 - **Close an account:** hover an open account and click the **×** that takes the check's place.
 - **Switch to one account:** right-click it and choose **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
-- **Terminal:** `claude` is still Claude Code, with every option it has; first it opens your default account, or asks which one, whatever Claude apps are open.
+- **Terminal:** `claude` is still Claude Code, with every option it has; first it asks which account to open, whatever Claude apps are open, or opens a default account if you set one.
   - When it asks, a menu lists the accounts: move with ↑↓ (or j/k), open with Enter or the account's number, leave with Q or Esc.
-  - `claude --account` opens the same menu to set the default account, or to make `claude` ask each time. **Terminal** in the panel sets the same.
+  - `claude --account` opens the same menu to set a default account, so `claude` stops asking, or to go back to asking each time. **Terminal** in the panel sets the same.
   - `claude --account engineer-1` opens another account this time only; options after the name go to Claude Code, as in `claude --account engineer-1 -c`.
   - An account goes by its name in lowercase with dashes (`Engineer 1` is `engineer-1`) or by its number in the list.
 - **Find an account's settings:** right-click it and choose **Open Claude Code folder**, where its `settings.json`, `CLAUDE.md` and skills live. In `~/.claude-contas/` each added account's folder also has a link named after it, such as `engineer-1 -> conta-3`.
