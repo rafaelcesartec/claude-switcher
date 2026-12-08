@@ -1067,15 +1067,8 @@ struct Panel: View {
             }
             if let msg = m.message { note(msg) }
             Divider().overlay(Color.line).padding(.vertical, 6)
-            // which account the claude command in Terminal uses
-            Picker("Terminal", selection: Binding(get: { m.asks ? "ask" : m.activeId ?? "" },
-                                                  set: { v in m.setTerminal(ask: v == "ask", account: m.store.profiles.first { $0.id == v }) })) {
-                Text("Ask each time").tag("ask")
-                Divider()
-                ForEach(m.store.profiles.filter { $0.cli == nil || $0.name != nil }) { p in Text(m.title(p)).tag(p.id) }
-            }
-            .help("The account the claude command opens. In Terminal: claude --account")
-            .pickerStyle(.menu).foregroundColor(.ink).padding(.horizontal, 10).padding(.vertical, 4)
+            let ready = m.store.profiles.filter { $0.cli == nil || $0.name != nil }
+            if ready.count > 1 { terminalRow(ready) }  // with one account there is nothing to choose
             Hover { _ in Text("Quit").foregroundColor(.mute).padding(.leading, 40) }
                 .onTapGesture { NSApp.terminate(nil) }
                 .rowButton("Quit Claude Switcher") { NSApp.terminate(nil) }
@@ -1150,6 +1143,40 @@ struct Panel: View {
                 if p.cli != nil { Button("Delete account…", role: .destructive) { confirmDelete = p.id } }
             }
         }
+    }
+
+    /// Which account the claude command in Terminal opens; the row says what happens now, the menu changes it.
+    func terminalRow(_ accounts: [Profile]) -> some View {
+        let fixed = m.asks ? nil : accounts.first { $0.id == m.activeId }
+        let effect = fixed.map { "opens \(m.title($0))" } ?? "asks which account"
+        let cmd = Text("claude").font(.system(size: 11, design: .monospaced))
+        return Hover { _ in
+            Menu {
+                Picker("", selection: Binding(get: { fixed?.id ?? "ask" },
+                                              set: { v in m.setTerminal(ask: v == "ask", account: accounts.first { $0.id == v }) })) {
+                    Text("Ask each time").tag("ask")
+                    Section("Always open") {
+                        ForEach(accounts) { p in Text(m.title(p)).tag(p.id) }
+                    }
+                }
+                .pickerStyle(.inline).labelsHidden()
+                Divider()
+                Text("In Terminal: claude --account")
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "terminal").frame(width: 30).foregroundColor(.mute)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Terminal").foregroundColor(.ink)
+                        Text("\(cmd) \(effect)").font(.system(size: 11)).foregroundColor(.mute).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundColor(.mute)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        }
+        .accessibilityLabel("Terminal: claude \(effect)")
     }
 
     func note(_ s: String) -> some View {
