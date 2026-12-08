@@ -107,6 +107,33 @@ func cliEnv(_ p: Profile) -> [String: String] {
 }
 
 let mainDesk = home + "/Library/Application Support/Claude"
+let accountsDir = home + "/.claude-contas"
+
+/// "Engineer 1" -> "engineer-1", "Rafaél Silva" -> "rafael-silva"; nil when nothing usable is left.
+func folderSlug(_ name: String) -> String? {
+    let s = name.folding(options: .diacriticInsensitive, locale: nil).lowercased()
+        .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
+    return s.isEmpty ? nil : s
+}
+
+/// Keeps one link named after the account (~/.claude-contas/engineer-1 -> conta-3) so its folder is easy to find.
+/// The app keeps using the conta-N path, so a renamed account only moves the link. A nil name removes it.
+func syncNameLink(id: String, name: String?, in dir: String = accountsDir) {
+    let fm = FileManager.default
+    let mine = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter {
+        (try? fm.destinationOfSymbolicLink(atPath: dir + "/" + $0)) == id
+    }
+    var want = name.flatMap(folderSlug)
+    if let base = want {
+        // a name already taken by a folder or another account's link gets -2, -3…
+        var n = 2
+        while let w = want, !mine.contains(w), (try? fm.attributesOfItem(atPath: dir + "/" + w)) != nil {
+            want = base + "-\(n)"; n += 1
+        }
+    }
+    for old in mine where old != want { try? fm.removeItem(atPath: dir + "/" + old) }
+    if let want, !mine.contains(want) { try? fm.createSymbolicLink(atPath: dir + "/" + want, withDestinationPath: id) }
+}
 
 func readJSON(_ path: String) -> [String: Any]? {
     FileManager.default.contents(atPath: path).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -474,6 +501,7 @@ final class Model: ObservableObject {
             for p in profiles {
                 let i = readIdentity(p)
                 ids.append(i)
+                if p.cli != nil { syncNameLink(id: p.id, name: i.name) }
                 await MainActor.run {
                     self.info[p.id] = i
                     if let k = self.store.profiles.firstIndex(where: { $0.id == p.id }), i.name != nil,
@@ -754,6 +782,7 @@ final class Model: ObservableObject {
             await Task.detached { _ = run(claude, ["auth", "logout"], env: cliEnv(p)) }.value
         }
         let fm = FileManager.default
+        syncNameLink(id: p.id, name: nil)
         if let dir = dockDir(p) { try? fm.removeItem(atPath: dir) }  // the labelled copy of Claude, made again when needed
         for path in [p.desk, p.cli, photoDir + "/" + p.id, photoDir + "/" + p.id + "-claude"].compactMap({ $0 }) where fm.fileExists(atPath: path) {
             try? fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
@@ -763,6 +792,13 @@ final class Model: ObservableObject {
         store.profiles.removeAll { $0.id == p.id }
         info[p.id] = nil
         save()
+    }
+
+    /// Shows the folder that holds this account's settings.json, CLAUDE.md, skills… in Finder.
+    func openFolder(_ p: Profile) {
+        let dir = p.cli ?? home + "/.claude"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: dir))
     }
 
     func choosePhoto(_ p: Profile) {
@@ -967,6 +1003,7 @@ struct Panel: View {
                 if m.openIds.contains(where: { $0 != p.id }) { Button("Use only this account") { m.useOnly(p) } }
                 if m.openIds.contains(p.id) { Button("Close") { m.close(p) } }
                 Button("Choose photo…") { m.choosePhoto(p) }
+                Button("Open Claude Code folder") { m.openFolder(p) }
                 if p.cli != nil { Button("Delete account…") { confirmDelete = p.id } }
             }
             .contextMenu {
@@ -974,6 +1011,7 @@ struct Panel: View {
                 if m.openIds.contains(p.id) { Button("Close") { m.close(p) } }
                 Divider()
                 Button("Choose photo…") { m.choosePhoto(p) }
+                Button("Open Claude Code folder") { m.openFolder(p) }
                 if p.cli != nil { Button("Delete account…", role: .destructive) { confirmDelete = p.id } }
             }
         }
@@ -1051,6 +1089,24 @@ func selfCheck() {
     }
     precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
     precondition(planName("claude_team_plus") == "Team Plus")
+    precondition(folderSlug("Engineer 1") == "engineer-1" && folderSlug("  Rafaél  Silva! ") == "rafael-silva" && folderSlug("!!") == nil)
+    // name links, in a scratch folder: made, kept, a taken name gets -2, renamed, nil removes
+    let tmp = NSTemporaryDirectory() + "claude-switcher-check-\(getpid())"
+    let fm = FileManager.default
+    try? fm.createDirectory(atPath: tmp + "/conta-3", withIntermediateDirectories: true)
+    defer { try? fm.removeItem(atPath: tmp) }
+    let links = { Set((try? fm.contentsOfDirectory(atPath: tmp)) ?? []).subtracting(["conta-3"]) }
+    syncNameLink(id: "conta-3", name: "Engineer 1", in: tmp)
+    precondition(links() == ["engineer-1"] && (try? fm.destinationOfSymbolicLink(atPath: tmp + "/engineer-1")) == "conta-3")
+    precondition(fm.fileExists(atPath: tmp + "/engineer-1/"))
+    syncNameLink(id: "conta-3", name: "Engineer 1", in: tmp)
+    precondition(links() == ["engineer-1"])
+    syncNameLink(id: "conta-4", name: "Engineer 1", in: tmp)
+    precondition(links() == ["engineer-1", "engineer-1-2"])
+    syncNameLink(id: "conta-3", name: "Eng Two", in: tmp)
+    precondition(links() == ["eng-two", "engineer-1-2"])
+    syncNameLink(id: "conta-4", name: nil, in: tmp)
+    precondition(links() == ["eng-two"])
     // the window rule, on a window of our own (invisible): shown and minimized count, closed (ordered out) doesn't
     NSApplication.shared.setActivationPolicy(.accessory)
     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
