@@ -60,15 +60,15 @@ _claude_find() {  # REPLY = the index of the account named or numbered $1
 _claude_list() {  # $1 = the default account's folder
   local k
   for k in {1..${#dirs}}; do
-    if [[ ${dirs[k]} == "$1" ]]; then print -r -- "  $k) ${names[k]}  (${slugs[k]}, default)"; else print -r -- "  $k) ${names[k]}  (${slugs[k]})"; fi
+    if [[ -e $HOME/.config/claude-contas/fixed && ${dirs[k]} == "$1" ]]; then print -r -- "  $k) ${names[k]}  (${slugs[k]}, current)"; else print -r -- "  $k) ${names[k]}  (${slugs[k]})"; fi
   done
 }
-_claude_items() {  # items = "name<TAB>plan · default" for the menu; REPLY = the default's line; $1 = its folder, $2 = 1 to mark it
+_claude_items() {  # items = "name<TAB>plan · current" for the menu; REPLY = the default's line; $1 = its folder, $2 = 1 to mark it
   local k plan tag
   items=(); REPLY=1
   for k in {1..${#dirs}}; do
     plan=""; [[ ${names[k]} == *' · '* ]] && plan=${names[k]#* · }
-    tag=""; [[ ${dirs[k]} == "$1" ]] && { REPLY=$k; [[ -n $2 ]] && tag=default; }
+    tag=""; [[ ${dirs[k]} == "$1" ]] && { REPLY=$k; [[ -n $2 ]] && tag=current; }
     items+=("${names[k]%% · *}"$'\t'"$plan${plan:+${tag:+  ·  }}$tag")
   done
 }
@@ -118,7 +118,7 @@ _claude_setup() {  # claude --account: $1 = the default account's folder
   local asks=; [[ -e $f/fixed ]] || asks=1
   if [[ -n $asks ]]; then _claude_items "$1"; else _claude_items "$1" 1; fi  # with ask on, no account is marked
   sel=$REPLY
-  items+=("Ask each time"$'\t'"choose when claude starts${asks:+  ·  on}")
+  items+=("Ask each time"$'\t'"choose when claude starts${asks:+  ·  current}")
   [[ -n $asks ]] && sel=${#items}
   _claude_menu "which account does claude open?" $sel "${items[@]}" || return 0
   if (( REPLY > ${#dirs} )); then
@@ -143,8 +143,8 @@ claude() {
     shift; d=${dirs[REPLY]}
   # asks only with a person at the keyboard; a script or a pipe gets the default
   elif [[ ! -e $f/fixed && -t 0 && -t 1 ]] && (( ${#dirs} > 1 )); then
-    _claude_items "$d" 1
-    _claude_menu "choose an account" $REPLY "${items[@]}" || return 1
+    _claude_items "$d"  # asking means no account is the default, so none is marked
+    _claude_menu "choose an account" 1 "${items[@]}" || return 1
     d=${dirs[REPLY]}
     print -r -- $'\e[38;5;173m✳ Claude\e[0m  '"${names[REPLY]}"
   fi
