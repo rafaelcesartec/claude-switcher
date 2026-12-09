@@ -271,7 +271,7 @@ func migrateLegacyNames(home: String) throws {
     }
     let enc = JSONEncoder()
     enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-    try enc.encode(store).write(to: URL(fileURLWithPath: newCfg + "/profiles.json"))
+    try enc.encode(store).write(to: URL(fileURLWithPath: newCfg + "/profiles.json"), options: .atomic)
     try fm.removeItem(atPath: oldCfg + "/perfis.json")
     if (try? fm.contentsOfDirectory(atPath: oldCfg))?.filter({ $0 != ".DS_Store" }).isEmpty == true { try? fm.removeItem(atPath: oldCfg) }
 }
@@ -312,6 +312,16 @@ func syncNameLink(id: String, name: String?, in dir: String = accountsDir) {
     }
     for old in mine where old != want { try? fm.removeItem(atPath: dir + "/" + old) }
     if let want, !mine.contains(want) { try? fm.createSymbolicLink(atPath: dir + "/" + want, withDestinationPath: id) }
+}
+
+/// The saved account list, or nil when there is none yet. One that doesn't read is moved aside to .bad, never overwritten.
+func readStore(_ path: String) throws -> Store? {
+    guard let d = FileManager.default.contents(atPath: path) else { return nil }
+    do { return try JSONDecoder().decode(Store.self, from: d) } catch {
+        try? FileManager.default.removeItem(atPath: path + ".bad")
+        try? FileManager.default.moveItem(atPath: path, toPath: path + ".bad")
+        throw error
+    }
 }
 
 func readJSON(_ path: String) -> [String: Any]? {
@@ -592,8 +602,9 @@ final class Model: ObservableObject {
                 if Date() < self.watchUntil { self.refreshInfo() }
             }
         }
-        // an account added earlier whose login never finished
-        for p in store.profiles where p.cli != nil && deskAccount(p) == nil
+        // an account added earlier whose login never finished; one that ever showed a name did sign in, so it stays
+        // even if Claude's own file stops saying so (a sign-out, a new Claude version)
+        for p in store.profiles where p.cli != nil && p.name == nil && deskAccount(p) == nil
             && !runningInstances().contains(where: { $0.desk == p.desk }) {
             Task { await erase(p, logout: false) }
         }
@@ -624,20 +635,21 @@ final class Model: ObservableObject {
     func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Claude account" }
 
     func load() {
-        if let d = FileManager.default.contents(atPath: cfgDir + "/profiles.json"),
-           let s = try? JSONDecoder().decode(Store.self, from: d), !s.profiles.isEmpty {
-            store = s
-        } else {
-            store = Store(profiles: [Profile(id: "main", color: palette[0])])
-            save()
+        do {
+            if let s = try readStore(cfgDir + "/profiles.json"), !s.profiles.isEmpty { store = s; return }
+        } catch {
+            message = "The account list couldn't be read, so it starts over. The old one is kept as profiles.json.bad in \(cfgDir)."
         }
+        store = Store(profiles: [Profile(id: "main", color: palette[0])])
+        save()
     }
 
     func save() {
         try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let d = try? enc.encode(store) { FileManager.default.createFile(atPath: cfgDir + "/profiles.json", contents: d) }
+        do { try enc.encode(store).write(to: URL(fileURLWithPath: cfgDir + "/profiles.json"), options: .atomic) }
+        catch { message = "Couldn't save the account list: \(error.localizedDescription)" }
         try? accountLines(store.profiles.filter { $0.cli == nil || $0.name != nil }.map { (title($0), $0.plan, $0.cli) })
             .write(toFile: cfgDir + "/accounts", atomically: true, encoding: .utf8)  // not an account still waiting for its login
         ensureTerminal(update: store.profiles.count < 2)
@@ -1371,6 +1383,13 @@ func selfCheck() {
     precondition(fm.fileExists(atPath: oldAcc + "/conta-3/code") && (try? fm.destinationOfSymbolicLink(atPath: newAcc + "/engineer-1")) == "account-3")
     syncNameLink(id: "account-3", name: "Engineer 1", in: newAcc)
     precondition(Set(try! fm.contentsOfDirectory(atPath: newAcc)) == ["account-3", "engineer-1"])
+    // the account list: none yet is nil, a good one reads, a broken one is moved aside instead of read as empty
+    let list = tmp + "/profiles.json"
+    precondition(try! readStore(list) == nil)
+    fm.createFile(atPath: list, contents: try! JSONEncoder().encode(moved))
+    precondition(try! readStore(list)?.profiles.map(\.id) == ["main", "account-3"])
+    fm.createFile(atPath: list, contents: Data("{\"profiles\": [".utf8))
+    precondition((try? readStore(list)) == nil && !fm.fileExists(atPath: list) && fm.fileExists(atPath: list + ".bad"))
     // the window rule, on a window of our own (invisible): shown and minimized count, closed (ordered out) doesn't
     NSApplication.shared.setActivationPolicy(.accessory)
     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
