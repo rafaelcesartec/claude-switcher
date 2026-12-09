@@ -1,7 +1,7 @@
 // Claude Switcher: a menu bar app that keeps exactly one Claude account active on this Mac,
 // in the Claude desktop app and in Claude Code (the `claude` command).
 // Each extra account = its own desktop data folder (--user-data-dir) + its own Claude Code folder (CLAUDE_CONFIG_DIR).
-// The main account uses Claude's normal folders. List and state live in ~/.config/claude-contas.
+// The main account uses Claude's normal folders. List and state live in ~/.config/claude-accounts.
 import AppKit
 import SwiftUI
 
@@ -30,16 +30,13 @@ struct Identity {
 }
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
-// folder, file and id names stay in Portuguese (claude-contas, perfis.json, fotos, principal, conta-N):
-// they are data on disk from earlier versions, and renaming them would lose the accounts already set up
-let cfgDir = home + "/.config/claude-contas"
-let photoDir = cfgDir + "/fotos"
+let cfgDir = home + "/.config/claude-accounts"
+let photoDir = cfgDir + "/photos"
 let claudeBundle = "com.anthropic.claudefordesktop"
 let initialColor = "#D15F23"  // the color Claude gives a letter avatar when there is no photo
 let palette = ["#D97757", "#4F7DD9", "#3E9B6E", "#9466E0", "#C9558A", "#B08A3E"]
-// these markers keep their first name so blocks written by earlier versions are still found
-let rcBegin = "# >>> alternador-de-contas >>>"
-let rcEnd = "# <<< alternador-de-contas <<<"
+let rcBegin = "# >>> claude-switcher >>>"
+let rcEnd = "# <<< claude-switcher <<<"
 // zsh code, kept as written: a raw string, so \t stays \t
 let rcBlock = #"""
 \#(rcBegin)
@@ -49,8 +46,8 @@ let rcBlock = #"""
 _claude_accounts() {  # the accounts the Claude Switcher app lists: slugs, names, dirs
   local s n i
   slugs=() names=() dirs=()
-  [[ -r $HOME/.config/claude-contas/accounts ]] || return 0
-  while IFS=$'\t' read -r s n i; do slugs+=("$s"); names+=("$n"); dirs+=("$i"); done < $HOME/.config/claude-contas/accounts
+  [[ -r $HOME/.config/claude-accounts/accounts ]] || return 0
+  while IFS=$'\t' read -r s n i; do slugs+=("$s"); names+=("$n"); dirs+=("$i"); done < $HOME/.config/claude-accounts/accounts
 }
 _claude_find() {  # REPLY = the index of the account named or numbered $1
   local k
@@ -60,7 +57,7 @@ _claude_find() {  # REPLY = the index of the account named or numbered $1
 _claude_list() {  # $1 = the default account's folder
   local k
   for k in {1..${#dirs}}; do
-    if [[ -e $HOME/.config/claude-contas/fixed && ${dirs[k]} == "$1" ]]; then print -r -- "  $k) ${names[k]}  (${slugs[k]}, current)"; else print -r -- "  $k) ${names[k]}  (${slugs[k]})"; fi
+    if [[ -e $HOME/.config/claude-accounts/fixed && ${dirs[k]} == "$1" ]]; then print -r -- "  $k) ${names[k]}  (${slugs[k]}, current)"; else print -r -- "  $k) ${names[k]}  (${slugs[k]})"; fi
   done
 }
 _claude_items() {  # items = "name<TAB>plan · current" for the menu; REPLY = the default's line; $1 = its folder, $2 = 1 to mark it
@@ -113,7 +110,7 @@ _claude_menu() {  # $1 = title, $2 = the line selected first, the rest = "label<
   return rc
 }
 _claude_setup() {  # claude --account: $1 = the default account's folder
-  local f=$HOME/.config/claude-contas REPLY sel
+  local f=$HOME/.config/claude-accounts REPLY sel
   local -a items
   local asks=; [[ -e $f/fixed ]] || asks=1
   if [[ -n $asks ]]; then _claude_items "$1"; else _claude_items "$1" 1; fi  # with ask on, no account is marked
@@ -129,7 +126,7 @@ _claude_setup() {  # claude --account: $1 = the default account's folder
   fi
 }
 claude() {
-  local f=$HOME/.config/claude-contas d REPLY
+  local f=$HOME/.config/claude-accounts d REPLY
   local -a slugs names dirs items
   d="$(cat "$f/active-cli" 2>/dev/null)"
   _claude_accounts
@@ -164,7 +161,8 @@ func userDataDir(from command: String) -> String? {
 /// Adds or removes the terminal block in a .zshrc text; removing undoes adding exactly.
 func rcSet(_ rc: String, on: Bool) -> String {
     var out = rc
-    if let a = out.range(of: rcBegin), let b = out.range(of: rcEnd, range: a.upperBound..<out.endIndex) {
+    for (begin, end) in [(rcBegin, rcEnd), (legacyRcBegin, legacyRcEnd)] {
+        guard let a = out.range(of: begin), let b = out.range(of: end, range: a.upperBound..<out.endIndex) else { continue }
         var lo = a.lowerBound, hi = b.upperBound
         if lo > out.startIndex, out[out.index(before: lo)] == "\n" { lo = out.index(before: lo) }
         if hi < out.endIndex, out[hi] == "\n" { hi = out.index(after: hi) }
@@ -210,7 +208,73 @@ func cliEnv(_ p: Profile) -> [String: String] {
 }
 
 let mainDesk = home + "/Library/Application Support/Claude"
-let accountsDir = home + "/.claude-contas"
+let accountsDir = home + "/.claude-accounts"
+
+// MARK: - Names from earlier versions
+
+// Earlier versions used Portuguese names on disk; the first launch of this one moves everything to the names above.
+let legacyRcBegin = "# >>> alternador-de-contas >>>"
+let legacyRcEnd = "# <<< alternador-de-contas <<<"
+
+/// "principal" -> "main", "conta-3" -> "account-3", also at the start of a photo's file name ("conta-3-claude").
+func migratedId(_ s: String) -> String {
+    if s.hasPrefix("principal") { return "main" + s.dropFirst(9) }
+    if s.hasPrefix("conta-") { return "account-" + s.dropFirst(6) }
+    return s
+}
+
+/// "/Users/x/.claude-contas/conta-3/code" -> "/Users/x/.claude-accounts/account-3/code"; other paths stay.
+func migratedPath(_ s: String) -> String {
+    s.replacingOccurrences(of: "/.claude-contas/conta-", with: "/.claude-accounts/account-")
+}
+
+/// Moves an earlier version's accounts to the new names. It runs while the old perfis.json is there and removes it
+/// last, so a run that fails is tried again on the next launch. Each moved account folder leaves a link at its old
+/// path, because Claude Code keeps absolute paths (its plugins, a Claude opened before the move).
+func migrateLegacyNames(home: String) throws {
+    let fm = FileManager.default
+    let oldCfg = home + "/.config/claude-contas", newCfg = home + "/.config/claude-accounts"
+    let oldAcc = home + "/.claude-contas", newAcc = home + "/.claude-accounts"
+    guard let data = fm.contents(atPath: oldCfg + "/perfis.json") else { return }
+    var store = try JSONDecoder().decode(Store.self, from: data)
+    let exists = { (path: String) in (try? fm.attributesOfItem(atPath: path)) != nil }  // a link, even a broken one, counts
+    try fm.createDirectory(atPath: newAcc, withIntermediateDirectories: true)
+    for e in (try? fm.contentsOfDirectory(atPath: oldAcc)) ?? [] {
+        let from = oldAcc + "/" + e
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: from) {
+            guard dest.hasPrefix("conta-") else { continue }  // a link this left behind (absolute) stays
+            if !exists(newAcc + "/" + e) { try fm.createSymbolicLink(atPath: newAcc + "/" + e, withDestinationPath: migratedId(dest)) }
+            try fm.removeItem(atPath: from)  // the name link (engineer-1 -> conta-3), now in the new folder
+        } else if e.hasPrefix("conta-") {
+            let to = newAcc + "/" + migratedId(e)
+            try fm.moveItem(atPath: from, toPath: to)
+            try fm.createSymbolicLink(atPath: from, withDestinationPath: to)
+        }
+    }
+    try fm.createDirectory(atPath: newCfg, withIntermediateDirectories: true)
+    for e in (try? fm.contentsOfDirectory(atPath: oldCfg)) ?? [] where e != "perfis.json" {
+        let to = newCfg + "/" + (e == "fotos" ? "photos" : e)
+        if !exists(to) { try fm.moveItem(atPath: oldCfg + "/" + e, toPath: to) }
+    }
+    let photos = newCfg + "/photos"
+    for f in (try? fm.contentsOfDirectory(atPath: photos)) ?? [] where migratedId(f) != f {
+        try? fm.removeItem(atPath: photos + "/" + migratedId(f))
+        try fm.moveItem(atPath: photos + "/" + f, toPath: photos + "/" + migratedId(f))
+    }
+    if let a = try? String(contentsOfFile: newCfg + "/active-cli", encoding: .utf8) {
+        try migratedPath(a).write(toFile: newCfg + "/active-cli", atomically: true, encoding: .utf8)
+    }
+    store.profiles = store.profiles.map { p in
+        var p = p
+        p.id = migratedId(p.id); p.cli = p.cli.map(migratedPath); p.desk = p.desk.map(migratedPath)
+        return p
+    }
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try enc.encode(store).write(to: URL(fileURLWithPath: newCfg + "/profiles.json"))
+    try fm.removeItem(atPath: oldCfg + "/perfis.json")
+    if (try? fm.contentsOfDirectory(atPath: oldCfg))?.filter({ $0 != ".DS_Store" }).isEmpty == true { try? fm.removeItem(atPath: oldCfg) }
+}
 
 /// "Engineer 1" -> "engineer-1", "Rafaél Silva" -> "rafael-silva"; nil when nothing usable is left.
 func folderSlug(_ name: String) -> String? {
@@ -231,8 +295,8 @@ func accountLines(_ accounts: [(name: String, plan: String?, cli: String?)]) -> 
     }.joined()
 }
 
-/// Keeps one link named after the account (~/.claude-contas/engineer-1 -> conta-3) so its folder is easy to find.
-/// The app keeps using the conta-N path, so a renamed account only moves the link. A nil name removes it.
+/// Keeps one link named after the account (~/.claude-accounts/engineer-1 -> account-3) so its folder is easy to find.
+/// The app keeps using the account-N path, so a renamed account only moves the link. A nil name removes it.
 func syncNameLink(id: String, name: String?, in dir: String = accountsDir) {
     let fm = FileManager.default
     let mine = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter {
@@ -424,7 +488,8 @@ func runningInstances() -> [Instance] {
         .filter { !$0.isTerminated }
         .map { app in
             let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(app.processIdentifier)"]).out
-            return Instance(app: app, desk: userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)))
+            // a Claude opened before the folders got their new names still counts as its account's
+            return Instance(app: app, desk: userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)).map(migratedPath))
         }
 }
 
@@ -514,6 +579,7 @@ final class Model: ObservableObject {
     private var watchUntil = Date.distantPast  // just after a login: re-read name, plan and photo every 2 s
 
     init() {
+        do { try migrateLegacyNames(home: home) } catch { message = "Couldn't move the accounts to their new folders: \(error.localizedDescription)" }
         load()
         save()  // brings the claude command's files and the ~/.zshrc block up to date
         refreshRunning()
@@ -558,11 +624,11 @@ final class Model: ObservableObject {
     func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Claude account" }
 
     func load() {
-        if let d = FileManager.default.contents(atPath: cfgDir + "/perfis.json"),
+        if let d = FileManager.default.contents(atPath: cfgDir + "/profiles.json"),
            let s = try? JSONDecoder().decode(Store.self, from: d), !s.profiles.isEmpty {
             store = s
         } else {
-            store = Store(profiles: [Profile(id: "principal", color: palette[0])])
+            store = Store(profiles: [Profile(id: "main", color: palette[0])])
             save()
         }
     }
@@ -571,7 +637,7 @@ final class Model: ObservableObject {
         try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let d = try? enc.encode(store) { FileManager.default.createFile(atPath: cfgDir + "/perfis.json", contents: d) }
+        if let d = try? enc.encode(store) { FileManager.default.createFile(atPath: cfgDir + "/profiles.json", contents: d) }
         try? accountLines(store.profiles.filter { $0.cli == nil || $0.name != nil }.map { (title($0), $0.plan, $0.cli) })
             .write(toFile: cfgDir + "/accounts", atomically: true, encoding: .utf8)  // not an account still waiting for its login
         ensureTerminal(update: store.profiles.count < 2)
@@ -734,7 +800,7 @@ final class Model: ObservableObject {
     func ensureTerminal(update: Bool = false) {
         let f = home + "/.zshrc"
         let rc = (try? String(contentsOfFile: f, encoding: .utf8)) ?? ""
-        guard !rc.contains(rcBlock), !update || rc.contains(rcBegin) else { return }
+        guard !rc.contains(rcBlock), !update || rc.contains(rcBegin) || rc.contains(legacyRcBegin) else { return }
         try? rcSet(rc, on: true).write(toFile: f, atomically: true, encoding: .utf8)
     }
 
@@ -806,11 +872,11 @@ final class Model: ObservableObject {
     /// A labelled copy opened from the Dock (a tile kept there) starts without its account's folder and would show
     /// the main account: quit it and open the account it belongs to.
     func reopenIfBare(_ app: NSRunningApplication) {
-        guard let dir = app.bundleURL?.deletingLastPathComponent().standardizedFileURL.path,
+        guard let dir = app.bundleURL.map({ migratedPath($0.deletingLastPathComponent().standardizedFileURL.path) }),
               let p = store.profiles.first(where: { dockDir($0).map { URL(fileURLWithPath: $0).standardizedFileURL.path } == dir })
         else { return }
         let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(app.processIdentifier)"]).out
-        guard userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)) != p.desk else { return }
+        guard userDataDir(from: cmd.trimmingCharacters(in: .whitespacesAndNewlines)).map(migratedPath) != p.desk else { return }
         Task {
             guard await quit([Instance(app: app, desk: nil)]) else { return }
             // let the Dock drop the quit one first, or the account's Claude gets a second tile beside the kept one
@@ -826,10 +892,10 @@ final class Model: ObservableObject {
     func addAccount() {
         guard pendingId == nil, busy == nil else { return }
         var n = 2
-        while store.profiles.contains(where: { $0.id == "conta-\(n)" }) { n += 1 }
-        let id = "conta-\(n)"
+        while store.profiles.contains(where: { $0.id == "account-\(n)" }) { n += 1 }
+        let id = "account-\(n)"
         let p = Profile(id: id, color: palette[(n - 1) % palette.count],
-                        cli: home + "/.claude-contas/\(id)/code", desk: home + "/.claude-contas/\(id)/app")
+                        cli: accountsDir + "/\(id)/code", desk: accountsDir + "/\(id)/app")
         store.profiles.append(p)
         save()
         message = nil
@@ -913,7 +979,7 @@ final class Model: ObservableObject {
         for path in [p.desk, p.cli, photoDir + "/" + p.id, photoDir + "/" + p.id + "-claude"].compactMap({ $0 }) where fm.fileExists(atPath: path) {
             try? fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
         }
-        let parent = home + "/.claude-contas/" + p.id
+        let parent = accountsDir + "/" + p.id
         if (try? fm.contentsOfDirectory(atPath: parent))?.isEmpty == true { try? fm.removeItem(atPath: parent) }
         store.profiles.removeAll { $0.id == p.id }
         info[p.id] = nil
@@ -1240,7 +1306,7 @@ func selfCheck() {
     precondition(appPlan(rec) == "Pro")
     precondition(appPlan(v8Key("rate_limit_tier") + [0x22, 22] + Array("default_claude_max_20x".utf8)) == "Ultra")
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/a b --foo") == "/Users/x/a b")
-    precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/.claude-contas/conta-2/app") == "/Users/x/.claude-contas/conta-2/app")
+    precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/.claude-accounts/account-2/app") == "/Users/x/.claude-accounts/account-2/app")
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude") == nil)
     for rc in ["export A=1\n", ""] {
         let on = rcSet(rc, on: true)
@@ -1262,25 +1328,49 @@ func selfCheck() {
     zshCheck.waitUntilExit()
     precondition(zshCheck.terminationStatus == 0, "the ~/.zshrc block doesn't parse")
     precondition(folderSlug("Engineer 1") == "engineer-1" && folderSlug("  Rafaél  Silva! ") == "rafael-silva" && folderSlug("!!") == nil)
-    precondition(accountLines([("Rafael", "Max", nil), ("Engineer 1", nil, "/x/conta-3/code"), ("Rafael", "Pro", "/x/conta-4/code")])
-        == "rafael\tRafael · Max\t\nengineer-1\tEngineer 1\t/x/conta-3/code\nrafael-2\tRafael · Pro\t/x/conta-4/code\n")
+    precondition(accountLines([("Rafael", "Max", nil), ("Engineer 1", nil, "/x/account-3/code"), ("Rafael", "Pro", "/x/account-4/code")])
+        == "rafael\tRafael · Max\t\nengineer-1\tEngineer 1\t/x/account-3/code\nrafael-2\tRafael · Pro\t/x/account-4/code\n")
     // name links, in a scratch folder: made, kept, a taken name gets -2, renamed, nil removes
     let tmp = NSTemporaryDirectory() + "claude-switcher-check-\(getpid())"
     let fm = FileManager.default
-    try? fm.createDirectory(atPath: tmp + "/conta-3", withIntermediateDirectories: true)
+    try? fm.createDirectory(atPath: tmp + "/account-3", withIntermediateDirectories: true)
     defer { try? fm.removeItem(atPath: tmp) }
-    let links = { Set((try? fm.contentsOfDirectory(atPath: tmp)) ?? []).subtracting(["conta-3"]) }
-    syncNameLink(id: "conta-3", name: "Engineer 1", in: tmp)
-    precondition(links() == ["engineer-1"] && (try? fm.destinationOfSymbolicLink(atPath: tmp + "/engineer-1")) == "conta-3")
+    let links = { Set((try? fm.contentsOfDirectory(atPath: tmp)) ?? []).subtracting(["account-3"]) }
+    syncNameLink(id: "account-3", name: "Engineer 1", in: tmp)
+    precondition(links() == ["engineer-1"] && (try? fm.destinationOfSymbolicLink(atPath: tmp + "/engineer-1")) == "account-3")
     precondition(fm.fileExists(atPath: tmp + "/engineer-1/"))
-    syncNameLink(id: "conta-3", name: "Engineer 1", in: tmp)
+    syncNameLink(id: "account-3", name: "Engineer 1", in: tmp)
     precondition(links() == ["engineer-1"])
-    syncNameLink(id: "conta-4", name: "Engineer 1", in: tmp)
+    syncNameLink(id: "account-4", name: "Engineer 1", in: tmp)
     precondition(links() == ["engineer-1", "engineer-1-2"])
-    syncNameLink(id: "conta-3", name: "Eng Two", in: tmp)
+    syncNameLink(id: "account-3", name: "Eng Two", in: tmp)
     precondition(links() == ["eng-two", "engineer-1-2"])
-    syncNameLink(id: "conta-4", name: nil, in: tmp)
+    syncNameLink(id: "account-4", name: nil, in: tmp)
     precondition(links() == ["eng-two"])
+    // a block from an earlier version gives way to this one, and removing leaves no trace of either
+    let legacyRc = "export A=1\n\n" + legacyRcBegin + "\nold\n" + legacyRcEnd + "\n"
+    precondition(rcSet(legacyRc, on: true) == rcSet("export A=1\n", on: true) && rcSet(legacyRc, on: false) == "export A=1\n")
+    // an earlier version's folders, in a scratch home: moved once, links left at the old paths, a second run does nothing
+    let h = tmp + "/home", oldAcc = h + "/.claude-contas", oldCfg = h + "/.config/claude-contas"
+    let newAcc = h + "/.claude-accounts", newCfg = h + "/.config/claude-accounts"
+    try! fm.createDirectory(atPath: oldAcc + "/conta-3/code", withIntermediateDirectories: true)
+    try! fm.createSymbolicLink(atPath: oldAcc + "/engineer-1", withDestinationPath: "conta-3")
+    try! fm.createDirectory(atPath: oldCfg + "/fotos", withIntermediateDirectories: true)
+    for f in ["fotos/principal-claude", "fotos/conta-3", "fixed"] { fm.createFile(atPath: oldCfg + "/" + f, contents: Data()) }
+    try! (oldAcc + "/conta-3/code").write(toFile: oldCfg + "/active-cli", atomically: true, encoding: .utf8)
+    let old = Store(profiles: [Profile(id: "principal", color: palette[0]),
+                               Profile(id: "conta-3", color: palette[2], cli: oldAcc + "/conta-3/code", desk: oldAcc + "/conta-3/app", name: "Engineer 1")])
+    fm.createFile(atPath: oldCfg + "/perfis.json", contents: try! JSONEncoder().encode(old))
+    for _ in 0..<2 { try! migrateLegacyNames(home: h) }
+    let moved = try! JSONDecoder().decode(Store.self, from: fm.contents(atPath: newCfg + "/profiles.json")!)
+    precondition(moved.profiles.map(\.id) == ["main", "account-3"] && moved.profiles[1].cli == newAcc + "/account-3/code"
+        && moved.profiles[1].desk == newAcc + "/account-3/app" && moved.profiles[1].name == "Engineer 1")
+    precondition(!fm.fileExists(atPath: oldCfg) && fm.fileExists(atPath: newCfg + "/fixed"))
+    precondition(Set(try! fm.contentsOfDirectory(atPath: newCfg + "/photos")) == ["main-claude", "account-3"])
+    precondition((try? String(contentsOfFile: newCfg + "/active-cli", encoding: .utf8)) == newAcc + "/account-3/code")
+    precondition(fm.fileExists(atPath: oldAcc + "/conta-3/code") && (try? fm.destinationOfSymbolicLink(atPath: newAcc + "/engineer-1")) == "account-3")
+    syncNameLink(id: "account-3", name: "Engineer 1", in: newAcc)
+    precondition(Set(try! fm.contentsOfDirectory(atPath: newAcc)) == ["account-3", "engineer-1"])
     // the window rule, on a window of our own (invisible): shown and minimized count, closed (ordered out) doesn't
     NSApplication.shared.setActivationPolicy(.accessory)
     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
