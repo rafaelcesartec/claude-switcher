@@ -139,7 +139,8 @@ claude() {
     _claude_find "$1" || { print -r -- "No account named $1."; _claude_list "$d"; return 1; }
     shift; d=${dirs[REPLY]}
   # asks only with a person at the keyboard; a script or a pipe gets the default
-  elif [[ ! -e $f/fixed && -t 0 && -t 1 ]] && (( ${#dirs} > 1 )); then
+  # update, install, version and help act on the one shared program, not on an account
+  elif [[ ! -e $f/fixed && -t 0 && -t 1 && $1 != (update|upgrade|install|-v|--version|-h|--help) ]] && (( ${#dirs} > 1 )); then
     _claude_items "$d"  # asking means no account is the default, so none is marked
     _claude_menu "choose an account" 1 "${items[@]}" || return 1
     d=${dirs[REPLY]}
