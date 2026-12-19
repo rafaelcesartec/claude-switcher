@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/rafaelcesartec/claude-switcher/cli/internal/identity"
 	"os"
 	"strings"
 
@@ -115,6 +116,7 @@ func run(args []string) (int, error) {
 	if cerr != nil {
 		return 127, cerr
 	}
+	_ = identity.SkipHomeNotice(d.Dir) // each account keeps its own instructions: no notice that the main one's don't load
 	return 1, termio.Run(claude, d.Args, termio.Env(d.Dir))
 }
 

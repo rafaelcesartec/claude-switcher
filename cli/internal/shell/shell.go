@@ -43,7 +43,7 @@ func Targets(home, bin string) []Target {
 		{Shell: "bash", File: filepath.Join(home, ".bashrc"), Block: posix, present: sh == "bash"},
 		{Shell: "fish", File: filepath.Join(home, ".config", "fish", "conf.d", "claude-switcher.fish"), whole: true,
 			present: sh == "fish" || exists(filepath.Join(home, ".config", "fish")),
-			Block: Begin + "\n" + comment + "\nfunction claude\n    " + fishQuote(bin) + " run -- $argv\nend\n" + End},
+			Block:   Begin + "\n" + comment + "\nfunction claude\n    " + fishQuote(bin) + " run -- $argv\nend\n" + End},
 	}
 	// PowerShell passes the arguments on as they are typed; it has no use for the -- the others need
 	ps := Begin + "\n" + comment + "\nfunction claude { & " + psQuote(bin) + " run @args }\n" + End
@@ -92,7 +92,9 @@ func Set(text, block string) string {
 }
 
 // Has: the text holds a block from this or an earlier version.
-func Has(text string) bool { return strings.Contains(text, Begin) || strings.Contains(text, legacyBegin) }
+func Has(text string) bool {
+	return strings.Contains(text, Begin) || strings.Contains(text, legacyBegin)
+}
 
 // Install writes the block for bin into each shell in use here; with update, only into files that have one already.
 // It returns the shells it changed.

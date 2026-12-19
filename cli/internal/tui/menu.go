@@ -19,8 +19,8 @@ type Item struct {
 
 // Key is an extra key the menu takes besides Enter, shown in its footer (as Hint) when Allowed for the selected line.
 type Key struct {
-	Key     string                // "f"
-	Hint    string                // "F always in this folder"
+	Key     string               // "f"
+	Hint    string               // "F always in this folder"
 	Allowed func(index int) bool // nil: on every line
 }
 
@@ -46,15 +46,15 @@ const (
 )
 
 type model struct {
-	o       Options
-	sel     int
-	result  *Result
-	done    bool
-	ready   bool // the menu waits for the cursor's row (to map clicks) before drawing anything
-	known   bool // the terminal said where its cursor is; without that there is no mouse
-	top     int  // the terminal row of the title line
-	start   int  // the cursor's row when the menu started
-	height  int
+	o      Options
+	sel    int
+	result *Result
+	done   bool
+	ready  bool // the menu waits for the cursor's row (to map clicks) before drawing anything
+	known  bool // the terminal said where its cursor is; without that there is no mouse
+	top    int  // the terminal row of the title line
+	start  int  // the cursor's row when the menu started
+	height int
 }
 
 type waited struct{}
