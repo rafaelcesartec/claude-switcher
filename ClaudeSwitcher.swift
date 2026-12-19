@@ -684,10 +684,11 @@ final class Model: ObservableObject {
         }
     }
 
-    /// Makes the shell's claude go through claude-switcher (its install adds one marked block, once).
+    /// Makes the shell's claude, and VS Code's Claude Code chat, go through claude-switcher (its install adds one marked block, once).
     /// update: only rewrites a block that is there already, never adds one.
     func ensureTerminal(update: Bool = false) {
-        let args = ["install", "--quiet", "--bin", switcherBin] + (update ? ["--update"] : [])
+        // --copy: the shells and VS Code call a copy in ~/.local/bin, so they keep working if the app goes
+        let args = ["install", "--quiet", "--copy"] + (update ? ["--update"] : [])
         Task.detached { _ = run(switcherBin, args) }
     }
 

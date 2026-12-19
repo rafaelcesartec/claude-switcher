@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/rafaelcesartec/claude-switcher/cli/internal/shell"
@@ -35,35 +37,95 @@ func self() string {
 
 func install(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	update := fs.Bool("update", false, "only rewrite blocks already there")
-	bin := fs.String("bin", "", "the program the block calls (default: this one)")
+	update := fs.Bool("update", false, "only rewrite what is there already")
+	bin := fs.String("bin", "", "the program the shells and editors call (default: this one)")
+	copySelf := fs.Bool("copy", false, "copy this program to "+store.ShortPath(installedBin())+" and use that copy (what the Mac app does)")
 	quiet := fs.Bool("quiet", false, "print nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *bin == "" {
+	home := store.Home()
+	if *update && !shell.Installed(home) {
+		return nil
+	}
+	switch {
+	case *copySelf:
+		if err := copyTo(installedBin()); err != nil {
+			return err
+		}
+		*bin = installedBin()
+	case *bin == "":
 		*bin = self()
 	}
-	changed, err := shell.Install(store.Home(), *bin, *update)
+	changed, err := shell.Install(home, *bin, *update)
+	editors, kept, eerr := shell.InstallEditors(home, *bin, *update)
 	if !*quiet {
 		if len(changed) > 0 {
 			fmt.Printf("claude now goes through Claude Switcher in %s. Open a new terminal to use it.\n", strings.Join(changed, ", "))
-		} else if err == nil {
+		}
+		if len(editors) > 0 {
+			fmt.Printf("Claude Code's chat in %s now opens this folder's account. Reload its window to use it.\n", strings.Join(editors, ", "))
+		}
+		for _, k := range kept {
+			fmt.Printf("%s already starts Claude Code through another program (claudeCode.claudeProcessWrapper), so it's left as it is.\n", k)
+		}
+		if len(changed)+len(editors) == 0 && err == nil && eerr == nil {
 			fmt.Println("Nothing to change: claude already goes through Claude Switcher.")
 		}
 	}
-	return err
+	return errors.Join(err, eerr)
+}
+
+// installedBin is where --copy puts this program: a place of its own that stays when the Mac app goes.
+func installedBin() string {
+	if runtime.GOOS == "windows" {
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			base = filepath.Join(store.Home(), "AppData", "Local")
+		}
+		return filepath.Join(base, "Programs", "claude-switcher", "claude-switcher.exe")
+	}
+	return filepath.Join(store.Home(), ".local", "bin", "claude-switcher")
+}
+
+// copyTo puts this program at dst, unless the same one is there; the old one goes by a rename, so a claude
+// that is running from it keeps running.
+func copyTo(dst string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	src, err := os.ReadFile(exe)
+	if err != nil {
+		return err
+	}
+	if cur, err := os.ReadFile(dst); err == nil && bytes.Equal(cur, src) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".new"
+	if err := os.WriteFile(tmp, src, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 func uninstall() error {
 	changed, err := shell.Uninstall(store.Home())
+	editors, eerr := shell.UninstallEditors(store.Home())
 	if len(changed) > 0 {
 		fmt.Printf("claude is plain Claude Code again in %s (from the next terminal). Your accounts stay in %s.\n",
 			strings.Join(changed, ", "), store.AccountsDir())
-	} else if err == nil {
-		fmt.Println("Nothing to change: no shell had Claude Switcher's lines.")
 	}
-	return err
+	if len(editors) > 0 {
+		fmt.Printf("Claude Code's chat in %s opens the main account again, from its next window.\n", strings.Join(editors, ", "))
+	}
+	if len(changed)+len(editors) == 0 && err == nil && eerr == nil {
+		fmt.Println("Nothing to change: no shell or editor had Claude Switcher's lines.")
+	}
+	return errors.Join(err, eerr)
 }
 
 // profiles is for the Mac app: each change is one locked read-modify-write, and every answer is the whole state

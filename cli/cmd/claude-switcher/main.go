@@ -20,7 +20,8 @@ var version = "dev"
 
 const usage = `claude-switcher: more than one Claude account in the terminal.
 
-  claude-switcher install     makes claude ask which account to open (adds a few lines to your shell's startup file)
+  claude-switcher install     makes claude ask which account to open (adds a few lines to your shell's startup file),
+                              and VS Code's Claude Code chat open this folder's account (one line in its settings)
   claude-switcher uninstall   takes those lines out again
 
 Then, in the terminal:

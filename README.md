@@ -48,7 +48,7 @@ cd claude-switcher
 
 The app goes to `~/Applications` and shows up in the menu bar. To have it open when your Mac starts, add it in **System Settings → General → Login Items**.
 
-The terminal part comes inside the app (`~/Applications/Claude Switcher.app/Contents/MacOS/claude-switcher`). Once you have a second account, the app sets up `claude` in `~/.zshrc` by itself; open a new terminal after that.
+The terminal part, `claude-switcher`, comes inside the app. Once you have a second account, the app copies it to `~/.local/bin/claude-switcher` and sets up `claude` in `~/.zshrc` and the Claude Code chat in VS Code by itself; open a new terminal (and reload VS Code) after that. The copy stays if you remove the app, so the terminal and VS Code keep working.
 
 ### Terminal only (Linux, Windows, or a Mac without the app)
 
@@ -59,7 +59,7 @@ go install github.com/rafaelcesartec/claude-switcher/cli/cmd/claude-switcher@lat
 claude-switcher install
 ```
 
-`go install` puts `claude-switcher` in `~/go/bin` (on Windows, `%USERPROFILE%\go\bin`); run it from there if that folder isn't on your PATH. `claude-switcher install` adds a few lines to the startup file of each shell you use (zsh, bash, fish, PowerShell) so `claude` goes through it. Then open a new terminal and [add your second account](#add-and-delete-accounts).
+`go install` puts `claude-switcher` in `~/go/bin` (on Windows, `%USERPROFILE%\go\bin`); run it from there if that folder isn't on your PATH. `claude-switcher install` adds a few lines to the startup file of each shell you use (zsh, bash, fish, PowerShell) so `claude` goes through it, and one line to VS Code's settings so its Claude Code chat does too ([VS Code](#vs-code)). Then open a new terminal and [add your second account](#add-and-delete-accounts).
 
 To check it worked, in a new terminal:
 
@@ -146,21 +146,20 @@ The main account is the one Claude already used before Claude Switcher, in its u
 
 The Claude Code extension for VS Code runs its own copy of Claude Code, not the `claude` command, so on its own it always opens the main account. Claude Switcher can start it instead, so its chat opens [this folder's account](#one-account-for-a-folder) like `claude` does.
 
-**Set it up, once:**
+**Set up:** `claude-switcher install` does it (the Mac app runs it for you). In the user settings of each VS Code build it finds (VS Code, Insiders, VSCodium, Cursor), it adds:
 
-1. Open VS Code's user settings as JSON: Command Palette (Cmd/Ctrl+Shift+P) → **Preferences: Open User Settings (JSON)**.
-2. Add this line, with the path to `claude-switcher` on your computer:
+```jsonc
+// claude-switcher: Claude Code's chat opens this folder's account, like claude in the terminal
+"claudeCode.claudeProcessWrapper": "/Users/you/.local/bin/claude-switcher",
+```
 
-   ```jsonc
-   "claudeCode.claudeProcessWrapper": "/Users/you/Applications/Claude Switcher.app/Contents/MacOS/claude-switcher"
-   ```
+with the path of `claude-switcher` on your computer (`~/.local/bin/claude-switcher` from the Mac app, `~/go/bin/claude-switcher` from `go install`). Then reload the window: Command Palette (Cmd/Ctrl+Shift+P) → **Developer: Reload Window**. If you had already set `claudeCode.claudeProcessWrapper` to another program, it's left as it is and `install` says so.
 
-   With the Mac app, that's the path above with your user name (`echo ~/Applications/Claude\ Switcher.app/Contents/MacOS/claude-switcher` prints it). With `go install`, it's `~/go/bin/claude-switcher` written out in full (`command -v claude-switcher` prints it); on Windows, `C:\\Users\\you\\go\\bin\\claude-switcher.exe`.
-3. Reload the window: Command Palette → **Developer: Reload Window**.
+To set it by hand instead: Command Palette → **Preferences: Open User Settings (JSON)**, add the line above with the full path (`command -v claude-switcher` prints it; on Windows write it as `C:\\Users\\you\\go\\bin\\claude-switcher.exe`), and reload the window.
 
 **Which account the chat opens:** this folder's account (the folder VS Code has open, or the nearest one above it that has an account); else the default account, if `claude` always opens it; else the main account, as before. Nothing asks: to use another account there, [change the folder's account](#one-account-for-a-folder) and reload the window. A `CLAUDE_CONFIG_DIR` set in the extension's own `claudeCode.environmentVariables` setting wins over all of this.
 
-**What VS Code changes with this setting:** chats start in the default permission mode, and the chat can't read the editor's terminals or tabs. To go back, delete the line and reload the window.
+**What VS Code changes with this setting:** chats start in the default permission mode, and the chat can't read the editor's terminals or tabs. To go back, run `claude-switcher uninstall` (it also takes out the shells' lines) or delete the line, and reload the window.
 
 ## The Mac app
 
@@ -190,8 +189,8 @@ Claude Code shows a notice once in each of these folders, that `~/.claude/CLAUDE
 
 | Command | What it does |
 |---|---|
-| `claude-switcher install` | Makes `claude` go through Claude Switcher in each shell's startup file. Safe to run again. |
-| `claude-switcher uninstall` | Takes those lines out. Your accounts and settings stay. |
+| `claude-switcher install` | Makes `claude` go through Claude Switcher in each shell's startup file, and VS Code's Claude Code chat in its settings. Safe to run again. `--copy` first copies the program to `~/.local/bin/claude-switcher` (Windows: `%LOCALAPPDATA%\Programs\claude-switcher`) and uses that copy. |
+| `claude-switcher uninstall` | Takes those lines out of the shells and VS Code. Your accounts and settings stay. |
 | `claude-switcher version` | Prints the version. |
 | `claude-switcher profiles list` | Prints the account list, default and folders as JSON (what the Mac app reads). |
 
@@ -218,9 +217,9 @@ Earlier versions used other folder names. On its first launch this version moves
 
 ## Uninstall
 
-1. `claude-switcher uninstall` (with the Mac app: `~/Applications/Claude\ Switcher.app/Contents/MacOS/claude-switcher uninstall`), then open a new terminal: `claude` is plain Claude Code again, on the main account.
-2. If you set it up for VS Code, delete the `claudeCode.claudeProcessWrapper` line and reload the window.
-3. Quit the Mac app and move it to the Trash.
+1. Quit the Mac app and move it to the Trash (otherwise it sets everything up again when it starts).
+2. `claude-switcher uninstall` (with the Mac app it's `~/.local/bin/claude-switcher uninstall`), then open a new terminal and reload VS Code: `claude` and the VS Code chat are plain Claude Code again, on the main account.
+3. Delete the program: `~/.local/bin/claude-switcher`, or `~/go/bin/claude-switcher` from `go install`.
 4. To delete the added accounts' data as well, delete `~/.claude-accounts` and `~/.config/claude-accounts`. The main account is left as it was.
 
 ## App icon
@@ -238,7 +237,7 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 - The main account keeps Claude's own name. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
 - Shells: zsh, bash, fish and PowerShell. Windows is built and tested automatically, not yet on a real Windows machine; there, PowerShell's profile is looked for in `Documents`, not in a Documents folder moved elsewhere (OneDrive), and account name links (`engineer-1 -> account-3`) aren't made.
 - The mouse in the menu needs a terminal that says where its cursor is (most do); otherwise the menu works with the keyboard only.
-- VS Code: only the Claude Code extension's chat, with the setting above, and with the trade-offs VS Code lists for it. Other editors aren't covered.
+- VS Code: only the Claude Code extension's chat, with the trade-offs VS Code lists for its `claudeProcessWrapper` setting. Its **Recent sessions** list always shows the main account's conversations, because the extension reads that list itself from `~/.claude`; an added account's conversations are opened from the terminal (`claude -c`, `claude --resume`). While the Mac app runs, it sets the VS Code line up again on its next start if you take it out by hand.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
 
 ## License
