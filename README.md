@@ -7,41 +7,38 @@
 
 # Claude Switcher
 
-A small Mac menu bar app that lets you use **more than one Claude account on the same Mac**, one at a time or side by side, without switching macOS users, without the command line, and without installing another client.
+Use **more than one Claude account on the same computer**, say a personal one and a work one, without switching users or signing out and in again.
 
-In the terminal it works on **Mac, Linux and Windows**: you keep typing `claude`, and it asks which account to open, or opens the one you set for that folder (see [Terminal only](#terminal-only-linux-windows-or-a-mac-without-the-app)).
+- **On a Mac,** a menu bar app opens each account's Claude app, side by side, each already signed in.
+- **In the terminal** (Mac, Linux and Windows), you keep typing `claude`: it asks which account to open, or opens the account you set for that folder.
+- **In VS Code,** the Claude Code chat opens the account you set for that folder too.
 
-It shows your accounts the way Claude's own account picker does (photo, name and plan). Click an account and its Claude opens, already signed in, next to any other account's Claude that's open; nothing closes unless you ask. Each account's chats, projects and settings never mix.
+Each account's chats, settings, instructions and sign-in stay apart.
 
 ![Opening a second account's Claude next to the first from the menu bar](docs/demo.gif)
 
 > Independent project, not affiliated with Anthropic. "Claude" is a trademark of Anthropic.
 
-## What it does
+## Contents
 
-- **Open an account:** click it. Its Claude opens next to the ones already open, say a personal and a work account at once; if it's open already, its window comes to the front. A check marks each account whose Claude is open.
-- **Close an account:** hover an open account and click the **×** that takes the check's place.
-- **Switch to one account:** right-click it and choose **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
-- **Terminal:** `claude` is still Claude Code, with every option it has; first it asks which account to open, whatever Claude apps are open, or opens this folder's account or the default one, if you set them.
-  - When it asks, a menu lists the accounts: move with ↑↓ (or j/k) or the mouse, open with Enter, a click or the account's number, leave with Q or Esc.
-  - **One account for a folder:** press **F** on an account in that menu, and `claude` always opens it in this folder and the folders inside it, without asking, say your work account in your work projects. Nothing is written in the project itself.
-  - `claude --account` opens the settings: the default account, so `claude` stops asking, or back to asking each time (**Terminal** in the panel sets the same); **F** for this folder's account, or stop using it here; **Add an account**, signing in from the terminal; **D** deletes an account.
-  - `claude --account engineer-1` opens another account this time only; options after the name go to Claude Code, as in `claude --account engineer-1 -c`.
-  - An account goes by its name in lowercase with dashes (`Engineer 1` is `engineer-1`) or by its number in the list.
-  - **VS Code:** the Claude Code extension runs its own copy of Claude Code, not `claude`, so it opens the main account. To have its chat open this folder's account too, set `claudeCode.claudeProcessWrapper` in VS Code's user settings to the `claude-switcher` program (in the app, `~/Applications/Claude Switcher.app/Contents/MacOS/claude-switcher`). It opens this folder's account, else the default one if `claude` always opens it, else the main account. VS Code says this setting also starts chats in the default permission mode and takes away the chat's access to the terminal and tabs.
-  - The account a folder set, or one you picked, shows on a line above Claude Code (`✳ Claude  Engineer 1 · Ultra`). Scripts and pipes (`claude -p`) never get the menu.
-- **Find an account's settings:** right-click it and choose **Open Claude Code folder**, where its `settings.json`, `CLAUDE.md` and skills live. In `~/.claude-accounts/` each added account's folder also has a link named after it, such as `engineer-1 -> account-3`.
-- **Tell them apart in the Dock:** an added account's Claude shows up as "Claude – account name", with Claude's own icon, which follows the light or dark look. Keep it in the Dock if you like: clicking it there opens that account.
-- **Add an account:** opens an empty Claude on its sign-in screen, next to the ones already open. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
-- **Delete an account:** right-click it and choose **Delete account…**. Its Claude quits, it gets signed out and its folders go to the Trash.
-
-## Requirements
-
-- macOS 14 or later, on an Apple silicon Mac
-- The [Claude app for Mac](https://claude.ai/download)
-- Xcode or the Command Line Tools (`xcode-select --install`), and [Go](https://go.dev/dl/) 1.26 or later (`brew install go`), to build it
+- [Install](#install)
+- [Accounts in the terminal](#accounts-in-the-terminal)
+- [One account for a folder](#one-account-for-a-folder)
+- [Default account](#default-account)
+- [Add and delete accounts](#add-and-delete-accounts)
+- [VS Code](#vs-code)
+- [The Mac app](#the-mac-app)
+- [Each account's own instructions and settings](#each-accounts-own-instructions-and-settings)
+- [Reference](#reference)
+- [How it works](#how-it-works)
+- [Uninstall](#uninstall)
+- [Limitations](#limitations)
 
 ## Install
+
+### On a Mac, with the menu bar app
+
+Needs macOS 14 or later on an Apple silicon Mac, the [Claude app for Mac](https://claude.ai/download), and, to build it, Xcode or the Command Line Tools (`xcode-select --install`) and [Go](https://go.dev/dl/) 1.26 or later (`brew install go`).
 
 ```bash
 git clone https://github.com/rafaelcesartec/claude-switcher.git
@@ -51,33 +48,180 @@ cd claude-switcher
 
 The app goes to `~/Applications` and shows up in the menu bar. To have it open when your Mac starts, add it in **System Settings → General → Login Items**.
 
+The terminal part comes inside the app (`~/Applications/Claude Switcher.app/Contents/MacOS/claude-switcher`). Once you have a second account, the app sets up `claude` in `~/.zshrc` by itself; open a new terminal after that.
+
 ### Terminal only (Linux, Windows, or a Mac without the app)
 
-The terminal part is a program of its own, `claude-switcher`, in Go. With [Go](https://go.dev/dl/) installed:
+Needs [Claude Code](https://code.claude.com) (the `claude` command) and [Go](https://go.dev/dl/) 1.26 or later.
 
 ```bash
 go install github.com/rafaelcesartec/claude-switcher/cli/cmd/claude-switcher@latest
-```
-
-That puts `claude-switcher` in `~/go/bin` (on Windows, `%USERPROFILE%\go\bin`). Then, once:
-
-```bash
 claude-switcher install
 ```
 
-It adds a few lines to the startup file of each shell you use (zsh, bash, fish, PowerShell), so `claude` goes through it. Open a new terminal, then `claude --account` and **Add an account** to sign in to the second one. `claude-switcher uninstall` takes the lines out again; your accounts stay.
+`go install` puts `claude-switcher` in `~/go/bin` (on Windows, `%USERPROFILE%\go\bin`); run it from there if that folder isn't on your PATH. `claude-switcher install` adds a few lines to the startup file of each shell you use (zsh, bash, fish, PowerShell) so `claude` goes through it. Then open a new terminal and [add your second account](#add-and-delete-accounts).
+
+To check it worked, in a new terminal:
+
+```bash
+claude --account
+```
+
+It shows the account menu. Outside a terminal (in a script) it lists the accounts instead.
+
+## Accounts in the terminal
+
+You keep using `claude` exactly as before, with all of Claude Code's options. Before Claude Code starts, the account is picked in this order:
+
+1. An account named on the command line: `claude --account engineer-1`.
+2. The account set for this folder, or for the nearest folder above it ([one account for a folder](#one-account-for-a-folder)).
+3. The default account, if `claude` is set to always open it ([default account](#default-account)).
+4. Otherwise, a menu asks which account to open.
+
+The menu:
+
+```
+✳ Claude  choose an account
+
+➤ 1. Rafael        Max
+  2. Engineer 1    Ultra
+
+↑↓  |  Enter  |  1-2  |  F always in this folder  |  Q Quit
+```
+
+- Move with ↑↓, j/k or the mouse; open with Enter, a click or the account's number; leave with Q or Esc.
+- **F** opens the selected account and makes it this folder's account from now on.
+
+When an account was picked for you (by the folder) or by you, a line above Claude Code says which: `✳ Claude  Engineer 1 · Ultra`.
+
+The menu never shows when there's no one to answer it: in scripts and pipes (`claude -p "…"`, `echo x | claude -p`), and for `claude update`, `install`, `-v` and `--help`. Those open the default account.
+
+**Open another account once:** `claude --account <name or number>`, with Claude Code's options after it:
+
+```bash
+claude --account engineer-1
+claude --account 2 -c
+```
+
+An account's name is its Claude name in lowercase with dashes (`Engineer 1` is `engineer-1`; a repeated name gets `-2`). `claude --account` in a script, or with a name that doesn't exist, lists the names and numbers.
+
+## One account for a folder
+
+Make `claude` (and the VS Code chat) always open one account in a folder and every folder inside it, without asking. Say your work account in your work projects.
+
+**Set it:** in that folder, run `claude`, select the account and press **F**. Or run `claude --account`, select the account and press **F**.
+
+**Change it:** do the same with the other account.
+
+**Stop it:** in that folder, run `claude --account` and choose **Not in this folder**.
+
+**See it:** `claude --account` shows `this folder` next to the folder's account.
+
+- A folder inside another one that has an account uses the nearest one: set `~/work` and every project in it opens that account; set `~/work/client` too and that project opens its own.
+- Nothing is written in the project itself: the folders and their accounts are kept in `~/.config/claude-accounts/folders.json`, so nothing ends up in the project's git.
+- `claude --account <name>` still opens another account there, that time only.
+
+## Default account
+
+By default `claude` asks which account to open (outside a folder that has one). To have it open one account straight away instead:
+
+- **Terminal:** `claude --account`, select the account, Enter.
+- **Mac app:** in the panel, **Terminal**, choose the account.
+
+To have it ask again: `claude --account` and **Ask each time**, or **Ask each time** under **Terminal** in the panel.
+
+## Add and delete accounts
+
+**Add (terminal, any system):** `claude --account`, choose **Add an account**, and sign in on the page that opens, with the account to add. It shows up in the list with its name and plan, and gets its own folder (`~/.claude-accounts/account-N/code`). Signing in again with an account that is already on the list adds nothing: it says which one it is.
+
+**Add (Mac app):** **Add account** in the panel. An empty Claude opens on its sign-in screen; sign in there and the account shows up with its photo, name and plan. The first `claude` in the terminal with that account asks you to sign in to Claude Code too.
+
+**Delete (terminal):** `claude --account`, select the account, press **D**, then **Delete**. It's signed out and its folders go to the Trash (on Linux and Windows, to `~/.claude-accounts/.trash`). The main account can't be deleted.
+
+**Delete (Mac app):** right-click it, **Delete account…**. Its Claude quits first.
+
+The main account is the one Claude already used before Claude Switcher, in its usual folders (`~/.claude`); deleting the others never touches it.
+
+## VS Code
+
+The Claude Code extension for VS Code runs its own copy of Claude Code, not the `claude` command, so on its own it always opens the main account. Claude Switcher can start it instead, so its chat opens [this folder's account](#one-account-for-a-folder) like `claude` does.
+
+**Set it up, once:**
+
+1. Open VS Code's user settings as JSON: Command Palette (Cmd/Ctrl+Shift+P) → **Preferences: Open User Settings (JSON)**.
+2. Add this line, with the path to `claude-switcher` on your computer:
+
+   ```jsonc
+   "claudeCode.claudeProcessWrapper": "/Users/you/Applications/Claude Switcher.app/Contents/MacOS/claude-switcher"
+   ```
+
+   With the Mac app, that's the path above with your user name (`echo ~/Applications/Claude\ Switcher.app/Contents/MacOS/claude-switcher` prints it). With `go install`, it's `~/go/bin/claude-switcher` written out in full (`command -v claude-switcher` prints it); on Windows, `C:\\Users\\you\\go\\bin\\claude-switcher.exe`.
+3. Reload the window: Command Palette → **Developer: Reload Window**.
+
+**Which account the chat opens:** this folder's account (the folder VS Code has open, or the nearest one above it that has an account); else the default account, if `claude` always opens it; else the main account, as before. Nothing asks: to use another account there, [change the folder's account](#one-account-for-a-folder) and reload the window. A `CLAUDE_CONFIG_DIR` set in the extension's own `claudeCode.environmentVariables` setting wins over all of this.
+
+**What VS Code changes with this setting:** chats start in the default permission mode, and the chat can't read the editor's terminals or tabs. To go back, delete the line and reload the window.
+
+## The Mac app
+
+The panel in the menu bar lists your accounts the way Claude's own account picker does, with photo, name and plan.
+
+- **Open an account:** click it. Its Claude opens next to the ones already open; if it's open already, its window comes to the front. A check marks each account whose Claude has a window open.
+- **Close an account:** hover an open account and click the **×** that takes the check's place, or right-click it, **Close**.
+- **Use only one account:** right-click it, **Use only this account**, or Option-click it. The other accounts' Claude quits and this one's opens.
+- **Photo:** right-click, **Choose photo…**.
+- **Its Claude Code folder:** right-click, **Open Claude Code folder**, where its `settings.json`, `CLAUDE.md` and skills live. In `~/.claude-accounts/` each added account also has a link named after it, such as `engineer-1 -> account-3`.
+- **In the Dock:** an added account's Claude shows up as "Claude – account name", with Claude's own icon, which follows the light or dark look. Keep it in the Dock if you like: clicking it there opens that account while Claude Switcher runs.
+- **Terminal:** sets the [default account](#default-account) for `claude`.
+
+## Each account's own instructions and settings
+
+Claude Code's "global" settings are per account here: each added account has its own folder (`~/.claude-accounts/account-N/code`, shown by **Open Claude Code folder**) with its own `CLAUDE.md`, `settings.json`, skills, plugins and history. The main account's `~/.claude/CLAUDE.md` doesn't apply to the others.
+
+- To give an account its own instructions, write them in its `CLAUDE.md`.
+- To have an account use the main account's instructions too, put this line in its `CLAUDE.md`: `@~/.claude/CLAUDE.md`.
+- A project's own `CLAUDE.md` (inside the project folder) applies to every account that opens it.
+
+Claude Code shows a notice once in each of these folders, that `~/.claude/CLAUDE.md` no longer loads there. Since that's on purpose, Claude Switcher marks it as seen before it opens an added account, so it doesn't show.
+
+## Reference
+
+`claude` and `claude --account` are all you need day to day. The program behind them:
+
+| Command | What it does |
+|---|---|
+| `claude-switcher install` | Makes `claude` go through Claude Switcher in each shell's startup file. Safe to run again. |
+| `claude-switcher uninstall` | Takes those lines out. Your accounts and settings stay. |
+| `claude-switcher version` | Prints the version. |
+| `claude-switcher profiles list` | Prints the account list, default and folders as JSON (what the Mac app reads). |
+
+Files, all in `~/.config/claude-accounts/`:
+
+| File | What's in it |
+|---|---|
+| `profiles.json` | The accounts: `id`, `name`, `plan`, `cli` (its Claude Code folder; none for the main account), `desk` (its Claude app folder, Mac only). |
+| `active-cli` | The default account's Claude Code folder; empty for the main account. |
+| `fixed` | When it exists, `claude` opens the default account instead of asking. |
+| `folders.json` | Folders with an account of their own: `{"/absolute/folder": "account-id"}`. |
+
+Prefer `claude --account` to editing these by hand; the program and the app change them under a lock.
 
 ## How it works
 
-- The first account is the one Claude already uses, in its usual folders.
-- Each new account gets its own folders in `~/.claude-accounts/account-N/`: `app` for the Claude app (`--user-data-dir`) and `code` for Claude Code (`CLAUDE_CONFIG_DIR`).
-- The account list lives in `~/.config/claude-accounts/`: `profiles.json` (the accounts), `active-cli` and `fixed` (the default), `folders.json` (the folders with an account of their own).
-- The terminal part is `claude-switcher` (in `cli/`, Go), inside the app at `Contents/MacOS/claude-switcher`. It owns the list: the app asks it for the list and for every change, under a lock, so a change made in a terminal and one made in the app never undo each other.
-- An added account's Claude opens from its own copy of the Claude app, in `~/.claude-accounts/account-N/dock.noindex/`, named after the account. The copy is an APFS clone, so it takes no disk space, and nothing inside the app changes, so Claude's signature and logins hold. It's made again when Claude updates or the account's name changes.
-- For `claude` to pick the account, a short block in `~/.zshrc` (and in other shells' startup files, if you use them), between the lines `# >>> claude-switcher >>>` and `# <<< claude-switcher <<<`, makes `claude` call `claude-switcher`, which then runs Claude Code itself with `CLAUDE_CONFIG_DIR` set to the account's folder. The app adds it once you have a second account; `claude-switcher uninstall` takes it out.
-- Photo, name and plan are read from the files Claude itself saves on your Mac. The app never reads passwords or sign-in tokens, and sends nothing over the internet.
+- Each account's Claude Code runs with `CLAUDE_CONFIG_DIR` set to that account's folder (`~/.claude-accounts/account-N/code`); the main account runs with nothing set. That's all that makes the accounts separate in Claude Code.
+- The lines `claude-switcher install` adds sit between `# >>> claude-switcher >>>` and `# <<< claude-switcher <<<` (in `~/.zshrc`, `~/.bashrc`, `~/.config/fish/conf.d/claude-switcher.fish` and the PowerShell profile). They make `claude` call `claude-switcher run`, which picks the account and then becomes Claude Code itself (the real `claude` found on PATH), so signals, exit codes and the terminal behave as if you'd run Claude Code directly.
+- On a Mac, each added account's Claude app opens with its own `--user-data-dir` (`~/.claude-accounts/account-N/app`), from its own copy of the Claude app in `~/.claude-accounts/account-N/dock.noindex/`, named after the account. The copy is an APFS clone, so it takes no disk space, and nothing inside the app changes, so Claude's signature and logins hold. It's made again when Claude updates or the account's name changes.
+- The account list belongs to `claude-switcher`: the Mac app asks it for the list and for every change, under a lock, so a change made in a terminal and one made in the app never undo each other.
+- Photo, name and plan are read from the files Claude itself saves on your computer. Claude Switcher never reads passwords or sign-in tokens, and sends nothing over the internet.
 
 Earlier versions used other folder names. On its first launch this version moves their accounts to the folders above and replaces their `~/.zshrc` block; the old account folders become links to the new ones, because Claude Code keeps their paths.
+
+## Uninstall
+
+1. `claude-switcher uninstall` (with the Mac app: `~/Applications/Claude\ Switcher.app/Contents/MacOS/claude-switcher uninstall`), then open a new terminal: `claude` is plain Claude Code again, on the main account.
+2. If you set it up for VS Code, delete the `claudeCode.claudeProcessWrapper` line and reload the window.
+3. Quit the Mac app and move it to the Trash.
+4. To delete the added accounts' data as well, delete `~/.claude-accounts` and `~/.config/claude-accounts`. The main account is left as it was.
 
 ## App icon
 
@@ -92,10 +236,10 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 ## Limitations
 
 - The main account keeps Claude's own name. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
-- In the terminal: zsh, bash, fish and PowerShell. Windows is built and tested automatically, not yet on a real Windows machine; there, PowerShell's profile is looked for in `Documents`, not in a Documents folder moved elsewhere (OneDrive). Account name links (`engineer-1 -> account-3`) aren't made on Windows.
+- Shells: zsh, bash, fish and PowerShell. Windows is built and tested automatically, not yet on a real Windows machine; there, PowerShell's profile is looked for in `Documents`, not in a Documents folder moved elsewhere (OneDrive), and account name links (`engineer-1 -> account-3`) aren't made.
 - The mouse in the menu needs a terminal that says where its cursor is (most do); otherwise the menu works with the keyboard only.
+- VS Code: only the Claude Code extension's chat, with the setting above, and with the trade-offs VS Code lists for it. Other editors aren't covered.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
-- For an account added through the app, the `claude` command in Terminal asks you to sign in the first time. The Code tab inside the Claude app works normally.
 
 ## License
 
