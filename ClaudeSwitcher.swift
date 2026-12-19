@@ -1161,8 +1161,8 @@ struct Panel: View {
 
     @ViewBuilder
     func row(_ p: Profile) -> some View {
-        // checked: every account whose Claude shows a window; with no Claude running, the one the terminal uses
-        let i = m.info[p.id], on = m.openIds.isEmpty ? p.id == m.activeId : m.windowIds.contains(p.id)
+        // checked: every account whose Claude shows a window (the Terminal row shows the claude command's account)
+        let i = m.info[p.id], on = m.windowIds.contains(p.id)
         if confirmDelete == p.id {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Delete \(m.title(p)) from this Mac?").foregroundColor(.ink)
@@ -1198,7 +1198,7 @@ struct Panel: View {
                         .buttonStyle(.plain).help("Close this account's Claude")
                     } else if on {
                         Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundColor(.accent)
-                            .help(open ? "This account's Claude is open" : "The claude command in Terminal uses this account")
+                            .help("This account's Claude is open")
                     }
                 }
             }
