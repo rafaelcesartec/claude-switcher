@@ -8,6 +8,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # light and dark icon (macOS 26+) plus the .icns older macOS uses; regenerate with icon/icon.swift
 cp icon/compiled/Assets.car icon/compiled/AppIcon.icns icon/compiled/MenuBarIcon*.png "$APP/Contents/Resources/"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14 ClaudeSwitcher.swift -o "$APP/Contents/MacOS/ClaudeSwitcher"
+# the terminal part (claude-switcher, in Go) goes inside the app; its tests run first
+(cd cli && go test ./... >/dev/null && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=1.0" \
+  -o "../$APP/Contents/MacOS/claude-switcher" ./cmd/claude-switcher)
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,6 +27,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
+codesign --force --sign - "$APP/Contents/MacOS/claude-switcher"
 codesign --force --sign - "$APP"
 "$APP/Contents/MacOS/ClaudeSwitcher" --check
 if [[ "$1" == "--install" ]]; then

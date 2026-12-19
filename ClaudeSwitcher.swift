@@ -35,121 +35,35 @@ let photoDir = cfgDir + "/photos"
 let claudeBundle = "com.anthropic.claudefordesktop"
 let initialColor = "#D15F23"  // the color Claude gives a letter avatar when there is no photo
 let palette = ["#D97757", "#4F7DD9", "#3E9B6E", "#9466E0", "#C9558A", "#B08A3E"]
-let rcBegin = "# >>> claude-switcher >>>"
-let rcEnd = "# <<< claude-switcher <<<"
-// zsh code, kept as written: a raw string, so \t stays \t
-let rcBlock = #"""
-\#(rcBegin)
-# claude: Claude Code, asking first which account to open, or opening the default one (claude --account).
-# claude --account: sets the default account, or makes claude ask each time.
-# claude --account <name|number> [options]: opens that account this time only.
-_claude_accounts() {  # the accounts the Claude Switcher app lists: slugs, names, dirs
-  local s n i
-  slugs=() names=() dirs=()
-  [[ -r $HOME/.config/claude-accounts/accounts ]] || return 0
-  while IFS=$'\t' read -r s n i; do slugs+=("$s"); names+=("$n"); dirs+=("$i"); done < $HOME/.config/claude-accounts/accounts
+// The terminal part (which account claude opens, folders, adding from the terminal) is the claude-switcher program,
+// in Go, inside this app; it owns the account list. The app asks it for the list and for every change to it.
+let switcherBin = Bundle.main.bundlePath + "/Contents/MacOS/claude-switcher"
+
+/// The account list as claude-switcher answers it after every command: the profiles, the default and the folders.
+struct SwitcherState: Decodable {
+    var profiles: [Profile]
+    var `default`: String
+    var fixed: Bool
 }
-_claude_find() {  # REPLY = the index of the account named or numbered $1
-  local k
-  for k in {1..${#dirs}}; do [[ $1 == "$k" || $1 == "${slugs[k]}" ]] && { REPLY=$k; return 0; }; done
-  return 1
+
+/// Runs claude-switcher with args; the state it answers, or the error it gave.
+func switcher(_ args: [String]) -> Result<SwitcherState, Error> {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: switcherBin)
+    p.arguments = args
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out
+    p.standardError = err
+    do { try p.run() } catch { return .failure(error) }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    let msg = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else {
+        let text = msg.replacingOccurrences(of: "claude-switcher: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failure(NSError(domain: "claude-switcher", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text]))
+    }
+    do { return .success(try JSONDecoder().decode(SwitcherState.self, from: data)) } catch { return .failure(error) }
 }
-_claude_list() {  # $1 = the default account's folder
-  local k
-  for k in {1..${#dirs}}; do
-    if [[ -e $HOME/.config/claude-accounts/fixed && ${dirs[k]} == "$1" ]]; then print -r -- "  $k) ${names[k]}  (${slugs[k]}, current)"; else print -r -- "  $k) ${names[k]}  (${slugs[k]})"; fi
-  done
-}
-_claude_items() {  # items = "name<TAB>plan · current" for the menu; REPLY = the default's line; $1 = its folder, $2 = 1 to mark it
-  local k plan tag
-  items=(); REPLY=1
-  for k in {1..${#dirs}}; do
-    plan=""; [[ ${names[k]} == *' · '* ]] && plan=${names[k]#* · }
-    tag=""; [[ ${dirs[k]} == "$1" ]] && { REPLY=$k; [[ -n $2 ]] && tag=current; }
-    items+=("${names[k]%% · *}"$'\t'"$plan${plan:+${tag:+  ·  }}$tag")
-  done
-}
-_claude_menu() {  # $1 = title, $2 = the line selected first, the rest = "label<TAB>detail"; REPLY = the line chosen; fails on Q, Esc or Ctrl-C
-  local title=$1 sel=$2 key rest l k w=0 rc=1
-  local -a labels details
-  shift 2
-  for l in "$@"; do labels+=("${l%%$'\t'*}"); details+=("${l#*$'\t'}"); (( ${#labels[-1]} > w )) && w=${#labels[-1]}; done
-  local n=${#labels} drawn=0
-  print -n $'\e[?25l'
-  {
-    while true; do
-      (( drawn )) && print -n "\e[$((n + 4))A\e[J"
-      drawn=1
-      print -r -- $'\e[38;5;173m✳ Claude\e[0m  '"$title"
-      print
-      for k in {1..$n}; do
-        if (( k == sel )); then print -r -- $'\e[36m➤ '"$k. ${(r:w:)labels[k]}    ${details[k]}"$'\e[0m'
-        else print -r -- "  $k. ${(r:w:)labels[k]}    "$'\e[2m'"${details[k]}"$'\e[0m'; fi
-      done
-      print
-      print -r -- $'\e[2m↑↓  |  Enter  |  1-'"$n"$'  |  Q Quit\e[0m'
-      read -rsk1 key || break
-      case $key in
-        $'\e') rest=""; read -rsk2 -t 0.05 rest
-               case $rest in
-                 '[A'|OA) (( sel = sel > 1 ? sel - 1 : n ));;
-                 '[B'|OB) (( sel = sel < n ? sel + 1 : 1 ));;
-                 '') break;;
-               esac;;
-        k|K) (( sel = sel > 1 ? sel - 1 : n ));;
-        j|J) (( sel = sel < n ? sel + 1 : 1 ));;
-        $'\n'|$'\r') REPLY=$sel; rc=0; break;;
-        [1-9]) (( key <= n )) && { REPLY=$key; rc=0; break; };;
-        q|Q|$'\x03') break;;
-      esac
-    done
-  } always {
-    (( drawn )) && print -n "\e[$((n + 4))A\e[J"  # leaves the terminal as it was
-    print -n $'\e[?25h'
-  }
-  return rc
-}
-_claude_setup() {  # claude --account: $1 = the default account's folder
-  local f=$HOME/.config/claude-accounts REPLY sel
-  local -a items
-  local asks=; [[ -e $f/fixed ]] || asks=1
-  if [[ -n $asks ]]; then _claude_items "$1"; else _claude_items "$1" 1; fi  # with ask on, no account is marked
-  sel=$REPLY
-  items+=("Ask each time"$'\t'"choose when claude starts${asks:+  ·  current}")
-  [[ -n $asks ]] && sel=${#items}
-  _claude_menu "which account does claude open?" $sel "${items[@]}" || return 0
-  if (( REPLY > ${#dirs} )); then
-    rm -f "$f/fixed"; print -r -- $'\e[32m✓\e[0m claude asks which account each time.'
-  else
-    print -rn -- "${dirs[REPLY]}" > "$f/active-cli"; : > "$f/fixed"
-    print -r -- $'\e[32m✓\e[0m claude opens '"${names[REPLY]%% · *}."
-  fi
-}
-claude() {
-  local f=$HOME/.config/claude-accounts d REPLY
-  local -a slugs names dirs items
-  d="$(cat "$f/active-cli" 2>/dev/null)"
-  _claude_accounts
-  if [[ $1 == --account ]]; then
-    shift
-    if [[ -z $1 ]]; then
-      if [[ -t 0 && -t 1 ]]; then _claude_setup "$d"; else _claude_list "$d"; fi
-      return
-    fi
-    _claude_find "$1" || { print -r -- "No account named $1."; _claude_list "$d"; return 1; }
-    shift; d=${dirs[REPLY]}
-  # asks only with a person at the keyboard; a script or a pipe gets the default
-  # update, install, version and help act on the one shared program, not on an account
-  elif [[ ! -e $f/fixed && -t 0 && -t 1 && $1 != (update|upgrade|install|-v|--version|-h|--help) ]] && (( ${#dirs} > 1 )); then
-    _claude_items "$d"  # asking means no account is the default, so none is marked
-    _claude_menu "choose an account" 1 "${items[@]}" || return 1
-    d=${dirs[REPLY]}
-    print -r -- $'\e[38;5;173m✳ Claude\e[0m  '"${names[REPLY]}"
-  fi
-  if [[ -n $d ]]; then CLAUDE_CONFIG_DIR="$d" command claude "$@"; else command claude "$@"; fi
-}
-\#(rcEnd)
-"""#
 
 /// The folder after --user-data-dir= in a Claude command line, or nil for the main instance.
 func userDataDir(from command: String) -> String? {
@@ -157,20 +71,6 @@ func userDataDir(from command: String) -> String? {
     let rest = command[r.upperBound...]
     let end = rest.range(of: " --")?.lowerBound ?? rest.endIndex
     return String(rest[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
-}
-
-/// Adds or removes the terminal block in a .zshrc text; removing undoes adding exactly.
-func rcSet(_ rc: String, on: Bool) -> String {
-    var out = rc
-    for (begin, end) in [(rcBegin, rcEnd), (legacyRcBegin, legacyRcEnd)] {
-        guard let a = out.range(of: begin), let b = out.range(of: end, range: a.upperBound..<out.endIndex) else { continue }
-        var lo = a.lowerBound, hi = b.upperBound
-        if lo > out.startIndex, out[out.index(before: lo)] == "\n" { lo = out.index(before: lo) }
-        if hi < out.endIndex, out[hi] == "\n" { hi = out.index(after: hi) }
-        out.removeSubrange(lo..<hi)
-    }
-    if on { out += (out.isEmpty || out.hasSuffix("\n") ? "" : "\n") + "\n" + rcBlock + "\n" }
-    return out
 }
 
 /// "claude_max" -> "Max", "claude_ultra" -> "Ultra", "pro" -> "Pro".
@@ -214,8 +114,6 @@ let accountsDir = home + "/.claude-accounts"
 // MARK: - Names from earlier versions
 
 // Earlier versions used Portuguese names on disk; the first launch of this one moves everything to the names above.
-let legacyRcBegin = "# >>> alternador-de-contas >>>"
-let legacyRcEnd = "# <<< alternador-de-contas <<<"
 
 /// "principal" -> "main", "conta-3" -> "account-3", also at the start of a photo's file name ("conta-3-claude").
 func migratedId(_ s: String) -> String {
@@ -282,18 +180,6 @@ func folderSlug(_ name: String) -> String? {
     let s = name.folding(options: .diacriticInsensitive, locale: nil).lowercased()
         .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
     return s.isEmpty ? nil : s
-}
-
-/// The claude command's list of accounts: "slug<TAB>name · plan<TAB>folder" a line, a repeated slug gets -2, -3…
-func accountLines(_ accounts: [(name: String, plan: String?, cli: String?)]) -> String {
-    var used: Set<String> = []
-    return accounts.enumerated().map { k, a in
-        let base = folderSlug(a.name) ?? "account-\(k + 1)"
-        var slug = base, n = 2
-        while used.contains(slug) { slug = base + "-\(n)"; n += 1 }
-        used.insert(slug)
-        return slug + "\t" + ([a.name, a.plan].compactMap { $0 }.joined(separator: " · ")) + "\t" + (a.cli ?? "") + "\n"
-    }.joined()
 }
 
 /// Keeps one link named after the account (~/.claude-accounts/engineer-1 -> account-3) so its folder is easy to find.
@@ -592,7 +478,7 @@ final class Model: ObservableObject {
     init() {
         do { try migrateLegacyNames(home: home) } catch { message = "Couldn't move the accounts to their new folders: \(error.localizedDescription)" }
         load()
-        save()  // brings the claude command's files and the ~/.zshrc block up to date
+        ensureTerminal(update: store.profiles.count < 2)
         refreshRunning()
         // the Claude app gives no signal on login, so look at the waiting account every 2 s
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -627,38 +513,49 @@ final class Model: ObservableObject {
     var active: Profile? { store.profiles.first { $0.id == activeId } }
     func title(_ p: Profile) -> String { info[p.id]?.name ?? p.name ?? "Claude account" }
 
+    /// Reads the list from claude-switcher, which owns it: a terminal may have changed it since.
     func load() {
-        do {
-            if let s = try readStore(cfgDir + "/profiles.json"), !s.profiles.isEmpty { store = s; return }
-        } catch {
-            message = "The account list couldn't be read, so it starts over. The old one is kept as profiles.json.bad in \(cfgDir)."
+        switch switcher(["profiles", "list"]) {
+        case .success(let st): apply(st)
+        case .failure(let e):
+            // a list that doesn't read is moved aside (as profiles.json.bad) and the list starts over
+            if (try? readStore(cfgDir + "/profiles.json")) == nil, case .success(let st) = switcher(["profiles", "list"]) {
+                message = "The account list couldn't be read, so it starts over. The old one is kept as profiles.json.bad in \(cfgDir)."
+                apply(st)
+            } else {
+                message = "Couldn't read the account list: \(e.localizedDescription)"
+            }
         }
-        store = Store(profiles: [Profile(id: "main", color: palette[0])])
-        save()
     }
 
-    func save() {
-        try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        do { try enc.encode(store).write(to: URL(fileURLWithPath: cfgDir + "/profiles.json"), options: .atomic) }
-        catch { message = "Couldn't save the account list: \(error.localizedDescription)" }
-        try? accountLines(store.profiles.filter { $0.cli == nil || $0.name != nil }.map { (title($0), $0.plan, $0.cli) })
-            .write(toFile: cfgDir + "/accounts", atomically: true, encoding: .utf8)  // not an account still waiting for its login
-        ensureTerminal(update: store.profiles.count < 2)
+    /// One change to the list, made by claude-switcher under its lock; the app takes the whole list it answers,
+    /// so it never writes back a copy that would undo a change made in a terminal.
+    @discardableResult
+    func change(_ args: [String]) -> Bool {
+        switch switcher(["profiles"] + args) {
+        case .success(let st):
+            apply(st)
+            return true
+        case .failure(let e):
+            message = "Couldn't save the account list: \(e.localizedDescription)"
+            return false
+        }
+    }
+
+    func apply(_ st: SwitcherState) {
+        if store.profiles != st.profiles { store = Store(profiles: st.profiles) }
+        activeId = store.profiles.first { ($0.cli ?? "") == st.default }?.id
+        asks = !st.fixed
     }
 
     /// Under Terminal in the panel: the claude command asks which account each time, or opens this one.
-    /// `claude --account` in Terminal changes the same two files.
+    /// `claude --account` in Terminal changes the same setting.
     func setTerminal(ask: Bool, account p: Profile?) {
-        // asking is the default: only a file named fixed makes claude open the default account straight away
-        if ask { try? FileManager.default.removeItem(atPath: cfgDir + "/fixed") }
-        else { FileManager.default.createFile(atPath: cfgDir + "/fixed", contents: nil) }
-        if let p { writeActive(p) }
-        asks = ask
+        if ask { change(["default", "--ask"]) } else if let p { change(["default", "--id", p.id]) }
+        if p?.cli != nil { ensureTerminal() }
     }
 
-    func refresh() { refreshRunning(); refreshInfo() }
+    func refresh() { load(); refreshRunning(); refreshInfo() }
 
     func refreshRunning() {
         let found = runningInstances().compactMap { i in store.profiles.first { $0.desk == i.desk }.map { (p: $0, app: i.app) } }
@@ -666,10 +563,6 @@ final class Model: ObservableObject {
         openIds = Set(open.map(\.id))
         instances = found.map { ($0.p.id, $0.app) }
         refreshWindows()
-        let a = ((try? String(contentsOfFile: cfgDir + "/active-cli", encoding: .utf8)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        activeId = store.profiles.first { ($0.cli ?? "") == a }?.id
-        asks = !FileManager.default.fileExists(atPath: cfgDir + "/fixed")
     }
 
     /// Only the check: the terminal and Close still follow the running Claude (its window may just be closed).
@@ -703,11 +596,9 @@ final class Model: ObservableObject {
                 if p.cli != nil { syncNameLink(id: p.id, name: i.name) }
                 await MainActor.run {
                     self.info[p.id] = i
-                    if let k = self.store.profiles.firstIndex(where: { $0.id == p.id }), i.name != nil,
-                       self.store.profiles[k].name != i.name || self.store.profiles[k].plan != i.plan {
-                        self.store.profiles[k].name = i.name
-                        self.store.profiles[k].plan = i.plan
-                        self.save()
+                    if let k = self.store.profiles.firstIndex(where: { $0.id == p.id }), let name = i.name,
+                       self.store.profiles[k].name != name || self.store.profiles[k].plan != i.plan {
+                        self.change(["set", "--id", p.id, "--name", name, "--plan", i.plan ?? ""])
                     }
                 }
             }
@@ -793,20 +684,11 @@ final class Model: ObservableObject {
         }
     }
 
-    func writeActive(_ p: Profile) {
-        try? FileManager.default.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
-        try? (p.cli ?? "").write(toFile: cfgDir + "/active-cli", atomically: true, encoding: .utf8)
-        if p.cli != nil { ensureTerminal() }
-        activeId = p.id
-    }
-
-    /// Makes the `claude` command follow the active account (adds one marked block to ~/.zshrc, once).
-    /// update: only rewrites a block an earlier version added, never adds one.
+    /// Makes the shell's claude go through claude-switcher (its install adds one marked block, once).
+    /// update: only rewrites a block that is there already, never adds one.
     func ensureTerminal(update: Bool = false) {
-        let f = home + "/.zshrc"
-        let rc = (try? String(contentsOfFile: f, encoding: .utf8)) ?? ""
-        guard !rc.contains(rcBlock), !update || rc.contains(rcBegin) || rc.contains(legacyRcBegin) else { return }
-        try? rcSet(rc, on: true).write(toFile: f, atomically: true, encoding: .utf8)
+        let args = ["install", "--quiet", "--bin", switcherBin] + (update ? ["--update"] : [])
+        Task.detached { _ = run(switcherBin, args) }
     }
 
     func launch(_ p: Profile, labelled: Bool = true) async throws {
@@ -886,8 +768,8 @@ final class Model: ObservableObject {
         let id = "account-\(n)"
         let p = Profile(id: id, color: palette[(n - 1) % palette.count],
                         cli: accountsDir + "/\(id)/code", desk: accountsDir + "/\(id)/app")
-        store.profiles.append(p)
-        save()
+        guard change(["add", "--id", id, "--color", p.color, "--cli", p.cli!, "--desk", p.desk!]) else { return }
+        ensureTerminal()
         message = nil
         busy = p.id
         Task {
@@ -949,10 +831,6 @@ final class Model: ObservableObject {
                 message = "This account's Claude didn't quit. Nothing was deleted."
                 return
             }
-            if activeId == p.id, let main = store.profiles.first(where: { $0.cli == nil }) {
-                try? "".write(toFile: cfgDir + "/active-cli", atomically: true, encoding: .utf8)
-                activeId = main.id
-            }
             await erase(p, logout: true)
         }
     }
@@ -971,9 +849,8 @@ final class Model: ObservableObject {
         }
         let parent = accountsDir + "/" + p.id
         if (try? fm.contentsOfDirectory(atPath: parent))?.isEmpty == true { try? fm.removeItem(atPath: parent) }
-        store.profiles.removeAll { $0.id == p.id }
         info[p.id] = nil
-        save()
+        change(["remove", "--id", p.id])  // also the default and the folders that used it
     }
 
     /// Shows the folder that holds this account's settings.json, CLAUDE.md, skills… in Finder.
@@ -1298,28 +1175,9 @@ func selfCheck() {
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/a b --foo") == "/Users/x/a b")
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude --user-data-dir=/Users/x/.claude-accounts/account-2/app") == "/Users/x/.claude-accounts/account-2/app")
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude") == nil)
-    for rc in ["export A=1\n", ""] {
-        let on = rcSet(rc, on: true)
-        precondition(on.components(separatedBy: rcBegin).count == 2)
-        precondition(rcSet(on, on: true).components(separatedBy: rcBegin).count == 2)
-        precondition(rcSet(rc, on: false) == rc)
-        precondition(rcSet(on, on: false) == rc, "rc round trip: \(rc.debugDescription)")
-    }
     precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
     precondition(planName("claude_team_plus") == "Team Plus")
-    // the block goes into ~/.zshrc: a syntax error there would break every new terminal
-    let zshCheck = Process(), zshIn = Pipe()
-    zshCheck.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    zshCheck.arguments = ["-n"]
-    zshCheck.standardInput = zshIn
-    try! zshCheck.run()
-    zshIn.fileHandleForWriting.write(Data(rcBlock.utf8))
-    try? zshIn.fileHandleForWriting.close()
-    zshCheck.waitUntilExit()
-    precondition(zshCheck.terminationStatus == 0, "the ~/.zshrc block doesn't parse")
     precondition(folderSlug("Engineer 1") == "engineer-1" && folderSlug("  Rafaél  Silva! ") == "rafael-silva" && folderSlug("!!") == nil)
-    precondition(accountLines([("Rafael", "Max", nil), ("Engineer 1", nil, "/x/account-3/code"), ("Rafael", "Pro", "/x/account-4/code")])
-        == "rafael\tRafael · Max\t\nengineer-1\tEngineer 1\t/x/account-3/code\nrafael-2\tRafael · Pro\t/x/account-4/code\n")
     // name links, in a scratch folder: made, kept, a taken name gets -2, renamed, nil removes
     let tmp = NSTemporaryDirectory() + "claude-switcher-check-\(getpid())"
     let fm = FileManager.default
@@ -1337,9 +1195,17 @@ func selfCheck() {
     precondition(links() == ["eng-two", "engineer-1-2"])
     syncNameLink(id: "account-4", name: nil, in: tmp)
     precondition(links() == ["eng-two"])
-    // a block from an earlier version gives way to this one, and removing leaves no trace of either
-    let legacyRc = "export A=1\n\n" + legacyRcBegin + "\nold\n" + legacyRcEnd + "\n"
-    precondition(rcSet(legacyRc, on: true) == rcSet("export A=1\n", on: true) && rcSet(legacyRc, on: false) == "export A=1\n")
+    // the terminal part ships inside the app, and its answer decodes into the app's own types (in a scratch home)
+    let sw = Process(), swOut = Pipe()
+    sw.executableURL = URL(fileURLWithPath: switcherBin)
+    sw.arguments = ["profiles", "list"]
+    sw.environment = ["HOME": tmp + "/sw"]
+    sw.standardOutput = swOut
+    try! sw.run()
+    let swData = swOut.fileHandleForReading.readDataToEndOfFile()
+    sw.waitUntilExit()
+    precondition(sw.terminationStatus == 0, "claude-switcher doesn't run")
+    precondition((try? JSONDecoder().decode(SwitcherState.self, from: swData))?.profiles.map(\.id) == ["main"], "claude-switcher's list doesn't decode")
     // an earlier version's folders, in a scratch home: moved once, links left at the old paths, a second run does nothing
     let h = tmp + "/home", oldAcc = h + "/.claude-contas", oldCfg = h + "/.config/claude-contas"
     let newAcc = h + "/.claude-accounts", newCfg = h + "/.config/claude-accounts"
