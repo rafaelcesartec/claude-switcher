@@ -26,7 +26,7 @@ It shows your accounts the way Claude's own account picker does (photo, name and
   - `claude --account engineer-1` opens another account this time only; options after the name go to Claude Code, as in `claude --account engineer-1 -c`.
   - An account goes by its name in lowercase with dashes (`Engineer 1` is `engineer-1`) or by its number in the list.
 - **Find an account's settings:** right-click it and choose **Open Claude Code folder**, where its `settings.json`, `CLAUDE.md` and skills live. In `~/.claude-accounts/` each added account's folder also has a link named after it, such as `engineer-1 -> account-3`.
-- **Tell them apart in the Dock:** an added account's Claude shows up as "Claude – account name", with the account's photo on its icon. Keep it in the Dock if you like: clicking it there opens that account.
+- **Tell them apart in the Dock:** an added account's Claude shows up as "Claude – account name", with Claude's own icon, which follows the light or dark look. Keep it in the Dock if you like: clicking it there opens that account.
 - **Add an account:** opens an empty Claude on its sign-in screen, next to the ones already open. You sign in through Claude itself, and the account shows up in the list with its photo, name and plan.
 - **Delete an account:** right-click it and choose **Delete account…**. Its Claude quits, it gets signed out and its folders go to the Trash.
 
@@ -51,7 +51,7 @@ The app goes to `~/Applications` and shows up in the menu bar. To have it open w
 - The first account is the one Claude already uses, in its usual folders.
 - Each new account gets its own folders in `~/.claude-accounts/account-N/`: `app` for the Claude app (`--user-data-dir`) and `code` for Claude Code (`CLAUDE_CONFIG_DIR`).
 - The account list lives in `~/.config/claude-accounts/`.
-- An added account's Claude opens from its own copy of the Claude app, in `~/.claude-accounts/account-N/dock.noindex/`, named after the account and with its photo on the icon. The copy is an APFS clone, so it takes no disk space, and nothing inside the app changes, so Claude's signature and logins hold. It's made again when Claude updates or the account's name or photo changes.
+- An added account's Claude opens from its own copy of the Claude app, in `~/.claude-accounts/account-N/dock.noindex/`, named after the account. The copy is an APFS clone, so it takes no disk space, and nothing inside the app changes, so Claude's signature and logins hold. It's made again when Claude updates or the account's name changes.
 - For `claude` to pick the account, the app adds a short block to `~/.zshrc`, between the lines `# >>> claude-switcher >>>` and `# <<< claude-switcher <<<`. To remove it, delete that block.
 - Photo, name and plan are read from the files Claude itself saves on your Mac. The app never reads passwords or sign-in tokens, and sends nothing over the internet.
 
@@ -69,8 +69,7 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 
 ## Limitations
 
-- An added account's Dock icon is drawn in the light or dark look of when it was made; switch the look while that account's Claude is open and its icon catches up once it quits (macOS doesn't let a running app's icon change, nor a changed copy of Claude run).
-- The main account keeps Claude's own name and icon. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
+- The main account keeps Claude's own name. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
 - Works only with `zsh`, the default macOS shell.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
 - For an account added through the app, the `claude` command in Terminal asks you to sign in the first time. The Code tab inside the Claude app works normally.

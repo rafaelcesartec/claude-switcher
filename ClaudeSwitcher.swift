@@ -621,14 +621,6 @@ final class Model: ObservableObject {
                 }
             }
         }
-        // light or dark look switched: the closed accounts' Dock icons follow now, an open one once it closes
-        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
-                                                            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_000_000_000)  // until the system's icons have the new look
-                self?.refreshCopies()
-            }
-        }
         Task.detached { let c = findClaude(); await MainActor.run { self.claude = c; self.refreshInfo() } }
     }
 
@@ -835,8 +827,9 @@ final class Model: ObservableObject {
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
     }
 
-    /// An added account's Claude opens from its own copy of Claude.app, named after the account and badged with its
-    /// photo, so the Dock and Cmd-Tab tell the open accounts apart (the main account keeps Claude's own icon).
+    /// An added account's Claude opens from its own copy of Claude.app, named after the account, so the Dock and
+    /// Cmd-Tab tell the open accounts apart. It keeps Claude's own icon, which follows the light or dark look even
+    /// while it runs; an icon of our own would stay in the look it was drawn in until that Claude quits.
     /// The copy is an APFS clone: it takes no disk space, and nothing inside the bundle changes, so Claude's
     /// signature and its saved logins still hold. nil = no copy (not APFS): open Claude itself.
     func labelledCopy(of claude: URL, for p: Profile) -> URL? {
@@ -845,29 +838,13 @@ final class Model: ObservableObject {
         let name = "Claude – " + title(p).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         let copy = dir + "/" + name + ".app"
         let version = { (app: String) in NSDictionary(contentsOfFile: app + "/Contents/Info.plist")?["CFBundleVersion"] as? String }
-        let badge = menuBadge(letter: String(title(p).prefix(1)).uppercased(), hex: initialColor, photo: picture(p))
-        // Claude's icon comes in the system's light or dark look, and the one taken here stays: the look is in the stamp
-        let theme = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? ""
-        let stamp = (badge.tiffRepresentation ?? Data()) + Data(theme.utf8), stampFile = dir + "/icon.stamp"
-        // The icon is set only on a fresh clone: macOS doesn't let us change an app that has run, and a failed change
-        // leaves it with no icon. So a renamed account, a new photo, a new light or dark look, an updated Claude or a
-        // lost icon means cloning again.
-        let fresh = fm.fileExists(atPath: copy) && fm.fileExists(atPath: copy + "/Icon\r")
-            && version(copy) == version(claude.path) && fm.contents(atPath: stampFile) == stamp
+        // macOS doesn't let us change an app that has run, so a renamed account, an updated Claude or a copy from an
+        // older version with an icon of its own (the "Icon\r" file) means cloning again
+        let fresh = fm.fileExists(atPath: copy) && !fm.fileExists(atPath: copy + "/Icon\r") && version(copy) == version(claude.path)
         if !fresh {
             try? fm.removeItem(atPath: dir)  // old copies of this account go with the folder
             try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
             guard clonefile(claude.path, copy, 0) == 0 else { return nil }
-            let base = NSWorkspace.shared.icon(forFile: claude.path)
-            let icon = NSImage(size: NSSize(width: 1024, height: 1024), flipped: false) { _ in
-                base.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
-                let spot = NSRect(x: 600, y: 90, width: 330, height: 330)  // bottom right, over the icon's edge
-                NSColor.white.setFill()
-                NSBezierPath(ovalIn: spot.insetBy(dx: -14, dy: -14)).fill()
-                badge.draw(in: spot)
-                return true
-            }
-            if NSWorkspace.shared.setIcon(icon, forFile: copy, options: []) { fm.createFile(atPath: stampFile, contents: stamp) }
         }
         return URL(fileURLWithPath: copy)
     }
