@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/rafaelcesartec/claude-switcher/cli/internal/identity"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/rafaelcesartec/claude-switcher/cli/internal/app"
@@ -36,6 +37,21 @@ func main() {
 	}
 	var err error
 	code := 0
+	if bundled, rest, ok := launcherArgs(args); ok {
+		code, err = launch(bundled, rest)
+	} else {
+		code, err = command(args)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "claude-switcher: "+err.Error())
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func command(args []string) (code int, err error) {
 	switch args[0] {
 	case "run":
 		rest := args[1:]
@@ -57,13 +73,43 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		code = 2
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "claude-switcher: "+err.Error())
-		if code == 0 {
-			code = 1
+	return code, err
+}
+
+// launcherArgs tells a start from VS Code's Claude Code extension, with this program as its
+// claudeCode.claudeProcessWrapper: the extension puts the path of its own Claude Code first, if it has one,
+// then Claude Code's options. bundled is "" when it has none.
+func launcherArgs(args []string) (bundled string, rest []string, ok bool) {
+	first := args[0]
+	if filepath.IsAbs(first) && strings.HasPrefix(strings.ToLower(filepath.Base(first)), "claude") {
+		if fi, err := os.Stat(first); err == nil && !fi.IsDir() {
+			return first, args[1:], true
 		}
 	}
-	os.Exit(code)
+	if strings.HasPrefix(first, "-") && !map[string]bool{"-v": true, "--version": true, "-h": true, "--help": true}[first] {
+		return "", args, true
+	}
+	return "", nil, false
+}
+
+// launch opens the extension's chat in this folder's account; nothing asks or prints, the extension reads the output.
+func launch(bundled string, args []string) (int, error) {
+	claude := bundled
+	if claude == "" {
+		var err error
+		if claude, err = termio.Claude(); err != nil {
+			return 127, err
+		}
+	}
+	dir := ""
+	if os.Getenv("CLAUDE_CONFIG_DIR") == "" { // one set in the extension's own settings wins
+		if s, err := store.Load(); err == nil {
+			cwd, _ := os.Getwd()
+			dir = resolve.Launcher(cwd, s)
+		}
+	}
+	_ = identity.SkipHomeNotice(dir)
+	return 1, termio.Run(claude, args, termio.Env(dir))
 }
 
 // run is what the shell's claude calls: pick the account, then become Claude Code.

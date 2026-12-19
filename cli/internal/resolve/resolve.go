@@ -56,3 +56,16 @@ func Decide(args []string, cwd string, s store.State, tty bool) Decision {
 	}
 	return d
 }
+
+// Launcher is the Claude Code folder for a chat an editor starts (VS Code's claudeCode.claudeProcessWrapper):
+// no one to ask there, so this folder's account, else the default one if claude always opens it, else the main
+// account, as the editor did before.
+func Launcher(cwd string, s store.State) string {
+	if a, _, ok := s.FolderAccount(cwd); ok {
+		return a.Dir()
+	}
+	if s.Fixed {
+		return s.Default
+	}
+	return ""
+}

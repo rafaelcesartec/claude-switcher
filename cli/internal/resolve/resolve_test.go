@@ -123,3 +123,25 @@ func join(l []string) string {
 	}
 	return out
 }
+
+func TestLauncher(t *testing.T) {
+	s, eng := state(t)
+	work := filepath.Join(t.TempDir(), "lead2go")
+	if err := os.MkdirAll(filepath.Join(work, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	s.Default = eng // the default, but asking each time: an editor gets the main account
+	if got := Launcher(other, s); got != "" {
+		t.Errorf("asking each time: %q, want the main account", got)
+	}
+	s.Fixed = true
+	if got := Launcher(other, s); got != eng {
+		t.Errorf("fixed: %q, want the default", got)
+	}
+	s.Fixed, s.Default = false, ""
+	s.SetFolder(work, "account-3")
+	if got := Launcher(filepath.Join(work, "api"), s); got != eng {
+		t.Errorf("a folder inside the work folder: %q, want its account", got)
+	}
+}
