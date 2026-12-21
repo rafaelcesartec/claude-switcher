@@ -172,6 +172,8 @@ To set it by hand instead: Command Palette → **Preferences: Open User Settings
 
 **Which account the chat opens:** this folder's account (the folder VS Code has open, or the nearest one above it that has an account); else the default account, if `claude` always opens it; else the main account, as before. Nothing asks: to use another account there, [change the folder's account](#one-account-for-a-folder) and reload the window. A `CLAUDE_CONFIG_DIR` set in the extension's own `claudeCode.environmentVariables` setting wins over all of this.
 
+**Its sessions list:** the extension reads that list itself from the main account's `~/.claude/projects`. So in a folder with an account of its own, `claude` and the chat make the main account's folder for those conversations a link to that account's (moving any conversations already there into the account's), and the list shows the account's conversations. What both accounts have there, such as each one's memory of the folder, isn't mixed: the main account's waits beside the link, in a folder ending in `.main-account`. A folder that goes back to the main account gets its own list and memory back.
+
 **What VS Code changes with this setting:** chats start in the default permission mode, and the chat can't read the editor's terminals or tabs. To go back, run `claude-switcher uninstall` (it also takes out the shells' lines) or delete the line, and reload the window.
 
 ## The Mac app
@@ -250,7 +252,7 @@ swiftc -O icon/icon.swift -o /tmp/claude-switcher-icon && /tmp/claude-switcher-i
 - The main account keeps Claude's own name. A Dock icon you kept for an added account opens it only while Claude Switcher runs; without it, that Claude opens the main account.
 - Shells: zsh, bash, fish and PowerShell. Windows is built and tested automatically, not yet on a real Windows machine; there, PowerShell's profile is looked for in `Documents`, not in a Documents folder moved elsewhere (OneDrive), and account name links (`engineer-1 -> account-3`) aren't made.
 - The mouse in the menu needs a terminal that says where its cursor is (most do); otherwise the menu works with the keyboard only.
-- VS Code: only the Claude Code extension's chat, with the trade-offs VS Code lists for its `claudeProcessWrapper` setting. Its **Recent sessions** list always shows the main account's conversations, because the extension reads that list itself from `~/.claude`; an added account's conversations are opened from the terminal (`claude -c`, `claude --resume`). While the Mac app runs, it sets the VS Code line up again on its next start if you take it out by hand.
+- VS Code: only the Claude Code extension's chat, with the trade-offs VS Code lists for its `claudeProcessWrapper` setting. It won't delete sessions while it starts Claude Code through another program. While the Mac app runs, it sets the VS Code line up again on its next start if you take it out by hand.
 - Photo, name and plan come from Claude's internal files. If Claude changes their format, an account may show only its initial and "Claude account" until the app is updated.
 
 ## License

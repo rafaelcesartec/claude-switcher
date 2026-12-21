@@ -110,10 +110,25 @@ func launch(bundled string, args []string) (int, error) {
 		if s, err := store.Load(); err == nil {
 			cwd, _ := os.Getwd()
 			dir = resolve.Launcher(cwd, s)
+			shareHistory(cwd)
 		}
 	}
 	_ = identity.SkipHomeNotice(dir)
 	return 1, termio.Run(claude, args, termio.Env(dir))
+}
+
+// shareHistory makes the extension's list of cwd's conversations the one of the account the folder opens
+// (store.ShareHistory). It reads the list again: claude may have just set this folder's account.
+func shareHistory(cwd string) {
+	s, err := store.Load()
+	if err != nil {
+		return
+	}
+	dir := ""
+	if a, _, ok := s.FolderAccount(cwd); ok {
+		dir = a.Dir()
+	}
+	_ = store.ShareHistory(cwd, dir)
 }
 
 // run is what the shell's claude calls: pick the account, then become Claude Code.
@@ -169,6 +184,7 @@ func run(args []string) (int, error) {
 	if cerr != nil {
 		return 127, cerr
 	}
+	shareHistory(cwd)
 	_ = identity.SkipHomeNotice(d.Dir) // each account keeps its own instructions: no notice that the main one's don't load
 	return 1, termio.Run(claude, d.Args, termio.Env(d.Dir))
 }
