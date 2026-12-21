@@ -25,6 +25,7 @@ Each account's chats, settings, instructions and sign-in stay apart.
 - [Accounts in the terminal](#accounts-in-the-terminal)
 - [One account for a folder](#one-account-for-a-folder)
 - [Default account](#default-account)
+- [Every account's limits](#every-accounts-limits)
 - [Add and delete accounts](#add-and-delete-accounts)
 - [VS Code](#vs-code)
 - [The Mac app](#the-mac-app)
@@ -129,6 +130,18 @@ By default `claude` asks which account to open (outside a folder that has one). 
 - **Mac app:** in the panel, **Terminal**, choose the account.
 
 To have it ask again: `claude --account` and **Ask each time**, or **Ask each time** under **Terminal** in the panel.
+
+## Every account's limits
+
+`claude --limits` shows how much of each account's plan limits is used, and when each starts over: the 5-hour one (when the plan has it), the weekly one and the weekly one of each model that has its own, such as Fable. The Mac app shows the same under each account in its panel (read when the panel opens, at most every 5 minutes; orange past 90%, and when each resets on hover).
+
+```
+  1) Rafael · Max        5h   9% · resets Mon 02:30   week  18% · resets Tue 06:00   Fable  18% · resets Tue 06:00
+➤ 2) Engineer 1 · Ultra  week  18% · resets Tue 20:00   Fable   2% · resets Tue 20:00
+➤ the account claude opens in this folder
+```
+
+They're read the way Claude Code's `/usage` reads them, with each account's own Claude Code login. A login that has been asleep for hours is woken first by Claude Code itself, with one tiny request it keeps no conversation of.
 
 ## Add and delete accounts
 

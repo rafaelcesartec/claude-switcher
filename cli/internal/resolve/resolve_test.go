@@ -145,3 +145,15 @@ func TestLauncher(t *testing.T) {
 		t.Errorf("a folder inside the work folder: %q, want its account", got)
 	}
 }
+
+func TestLimits(t *testing.T) {
+	s, _ := state(t)
+	for _, tty := range []bool{true, false} {
+		if d := Decide([]string{"--limits"}, t.TempDir(), s, tty); d.Action != Limits || d.Args != nil {
+			t.Errorf("--limits (tty %v): %+v", tty, d)
+		}
+	}
+	if d := Decide([]string{"-p", "--limits"}, t.TempDir(), s, false); d.Action != Open {
+		t.Errorf("--limits after another option goes on to Claude Code: %+v", d)
+	}
+}

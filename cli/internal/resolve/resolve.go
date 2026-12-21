@@ -13,6 +13,7 @@ const (
 	Setup                 // claude --account with a person at the keyboard: the settings menu
 	List                  // claude --account in a script or pipe: print the accounts
 	Unknown               // claude --account <name> with no such account
+	Limits                // claude --limits: every account's plan limits
 )
 
 type Decision struct {
@@ -30,6 +31,9 @@ var skip = map[string]bool{"update": true, "upgrade": true, "install": true, "-v
 // then the default when claude doesn't ask; otherwise a person at the keyboard picks from the menu.
 func Decide(args []string, cwd string, s store.State, tty bool) Decision {
 	d := Decision{Action: Open, Dir: s.Default, Args: args}
+	if len(args) > 0 && args[0] == "--limits" {
+		return Decision{Action: Limits, Dir: s.Default}
+	}
 	if len(args) > 0 && args[0] == "--account" {
 		if len(args) == 1 {
 			if tty {

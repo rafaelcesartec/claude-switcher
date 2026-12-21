@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
+	"github.com/rafaelcesartec/claude-switcher/cli/internal/quota"
 	"github.com/rafaelcesartec/claude-switcher/cli/internal/shell"
 	"github.com/rafaelcesartec/claude-switcher/cli/internal/store"
 )
@@ -245,4 +247,37 @@ func opt(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// limits is for the Mac app: every account's limits as JSON, {"<id>": {"windows": [...], "atLimit": false}}, or
+// {"<id>": {"error": "..."}} for an account they couldn't be read for. Accounts are asked at once.
+func limits() error {
+	s, err := store.Load()
+	if err != nil {
+		return err
+	}
+	type answer struct {
+		quota.Limits
+		Error string `json:"error,omitempty"`
+	}
+	accounts := s.Accounts()
+	out := make(map[string]answer, len(accounts))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, a := range accounts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l, err := quota.ForAccount(a.Dir())
+			r := answer{Limits: l}
+			if err != nil {
+				r = answer{Error: err.Error()}
+			}
+			mu.Lock()
+			out[a.ID] = r
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return json.NewEncoder(os.Stdout).Encode(out)
 }

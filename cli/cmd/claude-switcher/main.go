@@ -28,6 +28,7 @@ Then, in the terminal:
   claude                      asks which account to open, or opens this folder's or the default one
   claude --account            sets the default account, this folder's account, adds or deletes accounts
   claude --account <name>     opens that account this time only
+  claude --limits             every account's plan limits: 5 hours, week, per model
 `
 
 func main() {
@@ -66,6 +67,8 @@ func command(args []string) (code int, err error) {
 		err = uninstall()
 	case "profiles":
 		code, err = profiles(args[1:])
+	case "limits":
+		err = limits()
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -130,6 +133,9 @@ func run(args []string) (int, error) {
 	switch d.Action {
 	case resolve.List:
 		list(s, cwd)
+		return 0, nil
+	case resolve.Limits:
+		app.Limits(s, cwd)
 		return 0, nil
 	case resolve.Unknown:
 		fmt.Fprintf(os.Stderr, "No account named %s.\n", d.Name)

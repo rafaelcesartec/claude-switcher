@@ -65,6 +65,45 @@ func switcher(_ args: [String]) -> Result<SwitcherState, Error> {
     do { return .success(try JSONDecoder().decode(SwitcherState.self, from: data)) } catch { return .failure(error) }
 }
 
+/// One of an account's plan limits as claude-switcher reads them: how much is used (0-1) and when it starts over.
+struct LimitWindow: Decodable, Equatable {
+    var name: String
+    var used: Double
+    var reset: Date?
+}
+
+struct AccountLimits: Decodable, Equatable {
+    var windows: [LimitWindow]?
+    var atLimit: Bool?
+    var error: String?
+}
+
+/// Every account's limits, from `claude-switcher limits`; it runs Claude Code to wake a login, so it needs claude's folder
+/// on PATH, which an app started from the Finder doesn't have.
+func readLimits(claude: String?) -> [String: AccountLimits]? {
+    var env = ProcessInfo.processInfo.environment
+    if let claude { env["PATH"] = (claude as NSString).deletingLastPathComponent + ":" + (env["PATH"] ?? "/usr/bin:/bin") }
+    let r = run(switcherBin, ["limits"], env: env)
+    guard r.code == 0 else { return nil }
+    let d = JSONDecoder()
+    d.dateDecodingStrategy = .iso8601
+    return try? d.decode([String: AccountLimits].self, from: Data(r.out.utf8))
+}
+
+/// "5h 8%  ·  week 18%", and whether any of them is nearly used up.
+func limitsText(_ l: AccountLimits) -> (text: String, high: Bool)? {
+    guard let ws = l.windows, !ws.isEmpty else { return nil }
+    let text = ws.map { "\($0.name) \(Int(($0.used * 100).rounded()))%" }.joined(separator: "  ·  ")
+    return (l.atLimit == true ? text + "  ·  at its limit" : text, l.atLimit == true || ws.contains { $0.used >= 0.9 })
+}
+
+/// "5h resets at 02:30, week resets Tue 20:00", for the tooltip.
+func limitsHelp(_ l: AccountLimits) -> String {
+    let f = DateFormatter()
+    f.setLocalizedDateFormatFromTemplate("EEE HH:mm")
+    return (l.windows ?? []).compactMap { w in w.reset.map { "\(w.name) resets \(f.string(from: $0))" } }.joined(separator: ", ")
+}
+
 /// The folder after --user-data-dir= in a Claude command line, or nil for the main instance.
 func userDataDir(from command: String) -> String? {
     guard let r = command.range(of: "--user-data-dir=") else { return nil }
@@ -466,6 +505,8 @@ final class Model: ObservableObject {
     @Published var asks = false       // or the claude command asks which account each time
     @Published var busy: String?
     @Published var message: String?
+    @Published var limits: [String: AccountLimits] = [:]
+    private var limitsRead = Date.distantPast
     @Published var openIds: Set<String> = []  // accounts whose Claude app is running; several can run side by side
     @Published var windowIds: Set<String> = []  // of those, the ones showing a window: the check in the list
     private var instances: [(id: String, app: NSRunningApplication)] = []
@@ -555,7 +596,22 @@ final class Model: ObservableObject {
         if p?.cli != nil { ensureTerminal() }
     }
 
-    func refresh() { load(); refreshRunning(); refreshInfo() }
+    func refresh() { load(); refreshRunning(); refreshInfo(); refreshLimits() }
+
+    /// Reads every account's limits when the panel opens, at most every 5 minutes: each read is one tiny request per
+    /// account, spent from it.
+    func refreshLimits() {
+        guard Date().timeIntervalSince(limitsRead) > 300 else { return }
+        limitsRead = Date()
+        let claude = claude
+        Task.detached {
+            guard let l = readLimits(claude: claude) else {
+                await MainActor.run { self.limitsRead = .distantPast }  // try again on the next open
+                return
+            }
+            await MainActor.run { if self.limits != l { self.limits = l } }
+        }
+    }
 
     func refreshRunning() {
         let found = runningInstances().compactMap { i in store.profiles.first { $0.desk == i.desk }.map { (p: $0, app: i.app) } }
@@ -1040,6 +1096,10 @@ struct Panel: View {
                             Text(m.title(p)).foregroundColor(.ink).lineLimit(1)
                             if let plan = i?.plan { Text(" · " + plan).foregroundColor(.mute).lineLimit(1) }
                         }
+                        if let l = m.limits[p.id], let t = limitsText(l) {
+                            Text(t.text).font(.system(size: 11)).foregroundColor(t.high ? .accent : .mute).lineLimit(1)
+                                .help(limitsHelp(l))
+                        }
                     }
                     Spacer(minLength: 4)
                     let open = m.openIds.contains(p.id)
@@ -1059,7 +1119,7 @@ struct Panel: View {
             }
             // ⌥-click: work with only this account
             .onTapGesture { NSEvent.modifierFlags.contains(.option) ? m.useOnly(p) : m.use(p) }
-            .rowButton([m.title(p), i?.plan, m.openIds.contains(p.id) ? "open" : nil,
+            .rowButton([m.title(p), i?.plan, m.limits[p.id].flatMap(limitsText)?.text, m.openIds.contains(p.id) ? "open" : nil,
                         p.id == m.activeId ? "used by the claude command in Terminal" : nil].compactMap { $0 }.joined(separator: ", ")) { m.use(p) }
             .accessibilityActions {
                 if m.openIds.contains(where: { $0 != p.id }) { Button("Use only this account") { m.useOnly(p) } }
@@ -1178,6 +1238,12 @@ func selfCheck() {
     precondition(userDataDir(from: "/Applications/Claude.app/Contents/MacOS/Claude") == nil)
     precondition(planName("claude_max") == "Max" && planName("claude_ultra") == "Ultra" && planName("pro") == "Pro" && planName(nil) == nil)
     precondition(planName("claude_team_plus") == "Team Plus")
+    // claude-switcher limits, as it answers: dates with an offset, an account whose limits couldn't be read
+    let ld = JSONDecoder()
+    ld.dateDecodingStrategy = .iso8601
+    let lim = try! ld.decode([String: AccountLimits].self, from: Data(#"{"main":{"windows":[{"name":"5h","used":0.08,"reset":"2026-12-21T02:30:00-03:00"},{"name":"week","used":0.926,"reset":"2026-12-22T06:00:00-03:00"}],"atLimit":false},"account-3":{"windows":null,"atLimit":false,"error":"not signed in to Claude Code"}}"#.utf8))
+    precondition(limitsText(lim["main"]!)! == ("5h 8%  ·  week 93%", true) && lim["main"]!.windows![0].reset != nil)
+    precondition(limitsText(lim["account-3"]!) == nil)
     precondition(folderSlug("Engineer 1") == "engineer-1" && folderSlug("  Rafaél  Silva! ") == "rafael-silva" && folderSlug("!!") == nil)
     // name links, in a scratch folder: made, kept, a taken name gets -2, renamed, nil removes
     let tmp = NSTemporaryDirectory() + "claude-switcher-check-\(getpid())"
